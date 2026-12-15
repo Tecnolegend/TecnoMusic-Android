@@ -158,6 +158,10 @@ pub fn run() -> Result<()> {
     write_app_motion(&r, pick, &out.join("export/app"))?;
     write_banner(&r, &src_dir, &out)?;
     write_sheet(&r, &concepts, &root.join("docs/design/logo-options.png"))?;
+    // The UI bundles the lockup (header) and launch animation.
+    let ui = root.join("crates/tecno-ui/assets");
+    std::fs::copy(out.join("logo-lockup.svg"), ui.join("logo-lockup.svg"))?;
+    std::fs::copy(out.join("export/app/splash.svg"), ui.join("splash.svg"))?;
     println!("brand kit regenerated in {}", out.display());
     Ok(())
 }

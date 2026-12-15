@@ -12,3 +12,4 @@ keystore.properties
 .DS_Store
 *.log
 /docs/design/preview/assets/
+/dist
