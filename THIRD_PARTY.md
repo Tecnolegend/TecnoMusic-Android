@@ -1,18 +1,34 @@
 # Third-party components
 
 Direct dependencies and bundled assets, with their licences. A full transitive licence
-report (`cargo about`) and a `cargo deny` licence gate are planned for M6.
+report (`cargo about`) and a `cargo deny` licence gate are planned.
 
 ## Shipped in the app
 
 | Component | Version | Licence | Use |
 |---|---|---|---|
-| [Dioxus](https://github.com/DioxusLabs/dioxus) | 0.7.10 | MIT OR Apache-2.0 | UI framework (WebView renderer) |
-| [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT | Logging |
+| [Dioxus](https://github.com/DioxusLabs/dioxus) (+ dioxus-desktop/wry/tao) | 0.7.10 | MIT OR Apache-2.0 | UI framework (WebView renderer) |
+| [Symphonia](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 | Decoding MP3, FLAC, Ogg Vorbis, WAV, AAC/M4A (unmodified; source at crates.io) |
+| [cpal](https://github.com/RustAudio/cpal) | 0.18.2 | Apache-2.0 | Audio output (AAudio on Android) |
+| [rubato](https://github.com/HEnquist/rubato) + audioadapter-buffers | 5.1.1 / 5.2.0 | MIT | Sample-rate conversion |
+| [rtrb](https://github.com/mgeier/rtrb) | 0.4.1 | MIT OR Apache-2.0 | Lock-free ring buffer to the audio callback |
+| [lofty](https://github.com/Serial-ATA/lofty-rs) | 0.26.0 | MIT OR Apache-2.0 | Tags, artwork, embedded lyrics |
+| [rusqlite](https://github.com/rusqlite/rusqlite) + bundled [SQLite](https://sqlite.org) | 0.44.0 / libsqlite3-sys 0.41.0 | MIT / public domain | Library database, FTS5 search |
+| [ureq](https://github.com/algesten/ureq) | 3.6.0 | MIT OR Apache-2.0 | HTTPS client (the single network gate) |
+| [rustls](https://github.com/rustls/rustls) + [ring](https://github.com/briansmith/ring) | 0.23.49 / 0.17.14 | Apache-2.0 OR ISC OR MIT / Apache-2.0 AND ISC | TLS |
+| [webpki-roots](https://github.com/rustls/webpki-roots) | 1.0.12 | CDLA-Permissive-2.0 | Mozilla root certificates |
+| [image](https://github.com/image-rs/image) | 0.25.10 | MIT OR Apache-2.0 | Artwork thumbnails (JPEG/PNG) |
+| [jni](https://github.com/jni-rs/jni-rs) | 0.21.1 | MIT OR Apache-2.0 | Android bridge |
+| [tokio](https://github.com/tokio-rs/tokio) (time, via Dioxus) | 1.54.2 | MIT | UI timers |
+| serde / serde_json / thiserror / anyhow | 1.0 | MIT OR Apache-2.0 | Settings, provider JSON, errors |
+| crossbeam-channel / parking_lot / futures-channel | 0.5 / 0.12 / 0.3 | MIT OR Apache-2.0 | Threads and channels |
+| walkdir | 2.5.1 | Unlicense OR MIT | Folder scanning |
+| [tracing](https://github.com/tokio-rs/tracing) (+ tracing-subscriber in the CLI) | 0.1 / 0.3 | MIT | Logging |
+| AndroidX appcompat, core, activity, webkit | 1.7.1 / 1.16.0 / 1.10.1 / 1.13.0 | Apache-2.0 | Android shell (Kotlin) |
 | [Inter](https://github.com/rsms/inter) font | 4.1 | SIL OFL 1.1 (`crates/tecno-ui/assets/Inter-LICENSE.txt`) | UI typeface, bundled (no network fetch) |
 
-Planned engine crates (added in M1+, verified then): symphonia, cpal, rubato, lofty,
-rusqlite (bundled SQLite, public domain), reqwest + rustls, tokio, serde, thiserror.
+Music from Jamendo, Audius and the Internet Archive is shown with its artist and licence;
+downloads are offered only where the provider marks a track downloadable.
 
 ## Build tooling only (not shipped)
 
