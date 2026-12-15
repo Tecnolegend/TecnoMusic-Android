@@ -8,8 +8,10 @@ description = "TecnoMusic shared Dioxus UI (Crimson Glass design system)."
 
 [dependencies]
 dioxus.workspace = true
+dioxus-desktop = { version = "=0.7.10", default-features = false }
 tecno-core.workspace = true
 tracing.workspace = true
+tokio = { version = "1", features = ["time"] }
 
 [lints]
 workspace = true

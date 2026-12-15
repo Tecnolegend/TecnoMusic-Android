@@ -76,7 +76,7 @@ pub enum Command {
 }
 
 /// What the UI shows. Cheap to clone; polled.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub state: PlayState,
     pub track: Option<Track>,

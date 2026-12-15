@@ -19,3 +19,12 @@ web = ["dioxus/web"]
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+tecno-core.workspace = true
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tecno-core.workspace = true
+tracing.workspace = true
