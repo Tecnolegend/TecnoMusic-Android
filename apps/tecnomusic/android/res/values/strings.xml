@@ -2,4 +2,10 @@
 <!-- Overlaid onto dx's generated Gradle project by `cargo xtask android`. -->
 <resources>
     <string name="app_name">TecnoMusic</string>
+    <string name="tm_channel_playback">Playback</string>
+    <string name="tm_channel_playback_desc">Controls for the song that is playing</string>
+    <string name="tm_play">Play</string>
+    <string name="tm_pause">Pause</string>
+    <string name="tm_next">Next</string>
+    <string name="tm_previous">Previous</string>
 </resources>

@@ -1,0 +1,172 @@
+package com.tecnolegend.tecnomusic
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import dev.dioxus.main.MainActivity
+import java.lang.ref.WeakReference
+
+/** Snapshot of what the Rust player is doing, pushed by `onPlayback`. */
+data class NowPlaying(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val artPath: String,
+    val playing: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long,
+)
+
+/**
+ * The seam between Kotlin and the Rust core (`apps/tecnomusic/src/android.rs`).
+ * Rust calls the static methods below from its own threads, so everything that
+ * touches Android UI or services hops onto the main looper first.
+ */
+@SuppressLint("StaticFieldLeak")
+object TecnoBridge {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var app: Context
+    private var activity: WeakReference<MainActivity> = WeakReference(null)
+
+    @Volatile var nowPlaying: NowPlaying? = null
+        private set
+
+    /** Island-over-other-apps enabled in settings and permitted. */
+    @Volatile var overlayWanted = false
+        private set
+
+    /** True while the activity is visible; the overlay island only shows when it is not. */
+    @Volatile var inForeground = false
+        private set
+
+    @JvmStatic external fun nativeInit(
+        files: String,
+        cache: String,
+        music: String,
+        downloads: String,
+        hasMedia: Boolean,
+        hasOverlay: Boolean,
+    )
+
+    @JvmStatic external fun nativeCommand(cmd: String)
+
+    fun attach(activity: MainActivity) {
+        app = activity.applicationContext
+        this.activity = WeakReference(activity)
+        val music = listOf(Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_DOWNLOADS)
+            .map { Environment.getExternalStoragePublicDirectory(it).absolutePath }
+            .joinToString("|")
+        val downloads = app.filesDir.resolve("downloads").apply { mkdirs() }
+        nativeInit(
+            app.filesDir.absolutePath,
+            app.cacheDir.absolutePath,
+            music,
+            downloads.absolutePath,
+            hasMediaPermission(app),
+            Settings.canDrawOverlays(app),
+        )
+    }
+
+    fun setForeground(visible: Boolean) {
+        inForeground = visible
+        IslandOverlay.refresh(app)
+    }
+
+    fun mediaPermissions(): Array<String> = buildList {
+        if (Build.VERSION.SDK_INT >= 33) {
+            add(Manifest.permission.READ_MEDIA_AUDIO)
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }.toTypedArray()
+
+    fun hasMediaPermission(ctx: Context): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Rust → Kotlin: the current track and play state changed (or a 5 s heartbeat). */
+    @JvmStatic
+    fun onPlayback(
+        title: String,
+        artist: String,
+        album: String,
+        artPath: String,
+        playing: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        overlayEnabled: Boolean,
+    ) {
+        val np = NowPlaying(
+            title, artist, album, artPath, playing, positionMs, durationMs,
+            android.os.SystemClock.elapsedRealtime(),
+        )
+        main.post {
+            nowPlaying = np
+            overlayWanted = overlayEnabled
+            if (playing) {
+                PlaybackService.start(app)
+            }
+            PlaybackService.update(np)
+            IslandOverlay.refresh(app)
+        }
+    }
+
+    /** Rust → Kotlin: permission prompts, overlay switch, haptics, back-to-home. */
+    @JvmStatic
+    fun request(kind: String) {
+        main.post {
+            val act = activity.get()
+            when (kind) {
+                "media" -> act?.requestMedia()
+                "overlay" -> act?.let {
+                    it.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${it.packageName}"),
+                        ),
+                    )
+                }
+                "overlay_on" -> {
+                    overlayWanted = Settings.canDrawOverlays(app)
+                    IslandOverlay.refresh(app)
+                }
+                "overlay_off" -> {
+                    overlayWanted = false
+                    IslandOverlay.refresh(app)
+                }
+                "haptic" -> act?.window?.decorView?.performHapticFeedback(
+                    HapticFeedbackConstants.CONTEXT_CLICK,
+                )
+                "background" -> act?.moveTaskToBack(true)
+            }
+        }
+    }
+
+    fun command(cmd: String) {
+        try {
+            nativeCommand(cmd)
+        } catch (_: UnsatisfiedLinkError) {
+            // Library not loaded yet (service restarted without the activity).
+        }
+    }
+
+    fun openApp(ctx: Context): Intent =
+        Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+}

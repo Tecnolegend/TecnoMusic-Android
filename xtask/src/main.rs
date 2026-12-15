@@ -19,7 +19,7 @@ fn main() -> Result<()> {
         Some("android") => android::run(&args[1..]),
         Some("help") | None => {
             println!(
-                "usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html\n  android build the APK with dx + TecnoMusic resources into dist/ [--target T] [--debug]"
+                "usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html\n  android build signed per-ABI + universal APKs into dist/ [--abi a,b] [--debug]"
             );
             Ok(())
         }
