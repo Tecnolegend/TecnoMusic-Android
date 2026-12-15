@@ -1,0 +1,11 @@
+<!-- TecnoMusic glyph, concept 1 "T-Wave" (production mark). Hand-written; 512 grid.
+     The crossbar is one thick pill drawn as a single soft sine ripple (crest
+     left, trough right) that the stem grows out of at the zero crossing, so the
+     letter reads as a sound wave. Stroke-based so it can animate (draw-in).
+     #FFFFFF is a placeholder that xtask swaps for the target colour. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <path id="stem" d="M256 168 V396" stroke-width="80"/>
+    <path id="bar" d="M104 166 C128 150 156 140 180 140 C204 140 232 152 256 166 C280 180 308 192 332 192 C356 192 384 182 408 166" stroke-width="76"/>
+  </g>
+</svg>

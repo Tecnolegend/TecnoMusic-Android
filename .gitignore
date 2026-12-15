@@ -1,0 +1,15 @@
+/target
+**/target
+/dist
+.env
+.env.*
+local.properties
+*.keystore
+*.jks
+keystore.properties
+.gradle/
+/apps/tecnomusic/android-build/
+.DS_Store
+*.log
+.claude/settings.local.json
+/docs/design/preview/assets/

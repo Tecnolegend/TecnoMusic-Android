@@ -1,0 +1,12 @@
+[package]
+name = "tecno-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "TecnoMusic shared Dioxus UI (Crimson Glass design system)."
+
+[dependencies]
+
+[lints]
+workspace = true
