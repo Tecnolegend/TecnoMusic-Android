@@ -14,6 +14,27 @@ pub enum Icon {
     Next,
     Prev,
     Down,
+    Back,
+    Shuffle,
+    Repeat,
+    RepeatOne,
+    Heart,
+    HeartFill,
+    Queue,
+    Lyrics,
+    More,
+    Gear,
+    Sort,
+    Plus,
+    DlOk,
+    Phone,
+    Close,
+    Trash,
+    Globe,
+    Eq,
+    Folder,
+    Check,
+    Island,
 }
 
 impl Icon {
@@ -40,15 +61,69 @@ impl Icon {
                 r#"<path fill="currentColor" stroke="none" d="M19 6.3v11.4a1 1 0 0 1-1.55.83l-8.4-5.7a1 1 0 0 1 0-1.66l8.4-5.7A1 1 0 0 1 19 6.3z"/><rect fill="currentColor" stroke="none" x="4.7" y="5.5" width="2.8" height="13" rx="1.4"/>"#
             }
             Icon::Down => r#"<path d="m6 9.5 6 6 6-6"/>"#,
+            Icon::Back => r#"<path d="M15 5.5 8.5 12l6.5 6.5"/>"#,
+            Icon::Shuffle => {
+                r#"<path d="M4 7h3.2c1.6 0 3 .8 3.9 2.1l2.8 4.3c.9 1.3 2.3 2.1 3.9 2.1H20M17.5 13 20 15.5 17.5 18M4 15.5h3.2c1 0 1.9-.3 2.6-.9M13.9 9.4c.7-.6 1.6-.9 2.6-.9H20M17.5 6 20 8.5 17.5 11"/>"#
+            }
+            Icon::Repeat => {
+                r#"<path d="M5 11V9.5A3 3 0 0 1 8 6.5h11M16 3.5l3 3-3 3M19 13v1.5a3 3 0 0 1-3 3H5M8 20.5l-3-3 3-3"/>"#
+            }
+            Icon::RepeatOne => {
+                r#"<path d="M5 11V9.5A3 3 0 0 1 8 6.5h11M16 3.5l3 3-3 3M19 13v1.5a3 3 0 0 1-3 3H5M8 20.5l-3-3 3-3"/><path d="M11.2 10.8 12.6 10v4.5" stroke-width="1.7"/>"#
+            }
+            Icon::Heart => {
+                r#"<path d="M12 19.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z"/>"#
+            }
+            Icon::HeartFill => {
+                r#"<path fill="currentColor" d="M12 19.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z"/>"#
+            }
+            Icon::Queue => {
+                r#"<path d="M4 6.5h11M4 11.5h11M4 16.5h6"/><path d="M17.5 18.5V10l3-1"/><circle cx="15.8" cy="18.5" r="1.8"/>"#
+            }
+            Icon::Lyrics => {
+                r#"<path d="M5.5 5.5h13a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H11l-4.5 3v-3h-1A1.5 1.5 0 0 1 4 15.5V7a1.5 1.5 0 0 1 1.5-1.5zM8 9.5h8M8 13h5"/>"#
+            }
+            Icon::More => {
+                r#"<circle fill="currentColor" stroke="none" cx="6" cy="12" r="1.7"/><circle fill="currentColor" stroke="none" cx="12" cy="12" r="1.7"/><circle fill="currentColor" stroke="none" cx="18" cy="12" r="1.7"/>"#
+            }
+            Icon::Gear => {
+                r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>"#
+            }
+            Icon::Sort => r#"<path d="M5 7h14M7.5 12h9M10 17h4"/>"#,
+            Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+            Icon::DlOk => {
+                r##"<circle fill="currentColor" stroke="none" cx="12" cy="12" r="9"/><path stroke="#050506" stroke-width="2.4" d="M12 7.5v7m-3-3 3 3 3-3"/>"##
+            }
+            Icon::Phone => {
+                r#"<rect x="7" y="3.5" width="10" height="17" rx="2.5"/><path d="M11 17.5h2"/>"#
+            }
+            Icon::Close => r#"<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>"#,
+            Icon::Trash => {
+                r#"<path d="M5 7h14M10 7V5h4v2M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7"/>"#
+            }
+            Icon::Globe => {
+                r#"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z"/>"#
+            }
+            Icon::Eq => {
+                r#"<path d="M6 20v-6M6 10V4M12 20v-9M12 7V4M18 20v-4M18 12V4M4 14h4M10 7h4M16 12h4"/>"#
+            }
+            Icon::Folder => {
+                r#"<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>"#
+            }
+            Icon::Check => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
+            Icon::Island => {
+                r#"<rect x="4" y="8.5" width="16" height="7" rx="3.5"/><circle cx="8" cy="12" r="1.3"/>"#
+            }
         }
     }
 }
 
+/// An inline SVG icon that inherits `currentColor`.
 #[component]
 pub fn Ico(icon: Icon) -> Element {
     let svg = format!(
         r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{}</svg>"#,
         icon.body()
     );
-    rsx! { span { class: "icon", dangerous_inner_html: svg } }
+    rsx! { span { class: "ico", dangerous_inner_html: svg } }
 }

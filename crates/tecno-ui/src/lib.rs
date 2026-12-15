@@ -1,190 +1,323 @@
 //! TecnoMusic shared UI (Dioxus 0.7), "Crimson Glass" design system.
 //!
-//! Milestone 0 holds the decision-gate spike: a virtualised 5,000-row list,
-//! a glass mini-player and nav, a full-screen player with an artwork-colour
-//! wash, and an in-app frame-time meter with a scripted scroll benchmark.
+//! The shell (Android app, Windows app) opens a [`tecno_core::Core`], calls
+//! [`init`], then launches [`App`].
 
+pub mod components;
 pub mod icons;
+pub mod screens;
+pub mod state;
 pub mod virtual_list;
 
+use std::time::Duration;
+
 use dioxus::prelude::*;
-use tecno_core::{Source, Track, demo};
+use tecno_core::PlayState;
 
 use icons::{Ico, Icon};
-use virtual_list::Window;
+use screens::detail::{Detail, view_title};
+use screens::home::Home;
+use screens::library::{Downloads, Library, rescan};
+use screens::player::{FullPlayer, Island, MiniPlayer};
+use screens::search::Search;
+use screens::settings::Settings;
+use screens::sheets::Sheets;
+pub use state::{AppState, Platform, init};
+use state::{Tab, View, core, platform};
 
 /// theme.css, app.css, fonts and the logo, served with their file names intact
 /// so the relative font URLs inside theme.css resolve.
-const ASSETS: Asset = asset!("/assets", AssetOptions::folder());
+pub const ASSETS: Asset = asset!("/assets", AssetOptions::folder());
 
-const ROW_H: f64 = 64.0;
-const SPIKE_ROWS: usize = 5_000;
+/// Scroll position of the active screen (for virtualised lists).
+#[derive(Clone, Copy)]
+pub struct ScrollTop(pub Signal<f64>);
 
-/// Frame-time meter: median / p95 of the last 120 frames once a second, plus
-/// JS heap where the WebView exposes it.
+/// Frame-time meter: median of the last 120 frames once a second. Feeds the
+/// automatic "Reduce effects" fallback.
 const METER_JS: &str = r#"
 const ft = []; let last = performance.now();
 const loop = (t) => { ft.push(t - last); last = t; if (ft.length > 120) ft.shift(); requestAnimationFrame(loop); };
 requestAnimationFrame(loop);
 while (true) {
   await new Promise((r) => setTimeout(r, 1000));
+  if (document.hidden || ft.length < 120) continue;
   const s = [...ft].sort((a, b) => a - b);
-  const heap = performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0;
-  dioxus.send([s[s.length >> 1] || 0, s[Math.floor((s.length - 1) * 0.95)] || 0, heap]);
+  dioxus.send(s[s.length >> 1]);
 }
 "#;
 
-/// Scroll benchmark: scrolls the list for 240 frames at 18 px/frame and
-/// reports [median, p95, max] frame time.
-const BENCH_JS: &str = r#"
-const el = document.getElementById('vlist');
-const times = []; let last = performance.now();
-await new Promise((res) => {
-  let n = 0;
-  const step = (t) => { times.push(t - last); last = t; el.scrollTop += 18; if (++n < 240) requestAnimationFrame(step); else res(); };
-  requestAnimationFrame(step);
-});
-times.shift(); times.sort((a, b) => a - b);
-dioxus.send([times[times.length >> 1], times[Math.floor((times.length - 1) * 0.95)], times[times.length - 1]]);
+/// Back gestures: Android calls window.__tmBack(); desktop uses Escape and
+/// the mouse back button.
+const BACK_JS: &str = r#"
+window.__tmBack = () => dioxus.send('back');
+addEventListener('keydown', (e) => { if (e.key === 'Escape') dioxus.send('back'); });
+addEventListener('mouseup', (e) => { if (e.button === 3) dioxus.send('back'); });
+await new Promise(() => {});
 "#;
 
 #[component]
 pub fn App() -> Element {
-    let tracks = use_hook(|| std::rc::Rc::new(demo::catalogue(SPIKE_ROWS)));
-    let mut scroll_top = use_signal(|| 0.0f64);
-    let mut viewport = use_signal(|| 900.0f64);
-    let mut current = use_signal(|| 0usize);
-    let mut playing = use_signal(|| true);
-    let mut open = use_signal(|| false);
-    let mut reduce = use_signal(|| false);
-    let mut meter = use_signal(|| String::from("measuring…"));
-    let mut bench = use_signal(String::new);
+    let app = use_context_provider(AppState::new);
+    let scroll = use_context_provider(|| ScrollTop(Signal::new(0.0)));
+    let mut scroll_sig = scroll.0;
 
-    // Frame meter; turns on Reduce effects by itself when frames degrade.
-    use_future(move || async move {
-        let mut eval = document::eval(METER_JS);
-        let mut slow_seconds = 0u32;
-        while let Ok((median, p95, heap)) = eval.recv::<(f64, f64, f64)>().await {
-            slow_seconds = if median > 20.0 { slow_seconds + 1 } else { 0 };
-            if slow_seconds >= 3 && !reduce() {
-                reduce.set(true);
-                tracing::warn!("frame time degraded (median {median:.1} ms): reduce effects on");
-            }
-            tracing::info!("tm-meter median={median:.2}ms p95={p95:.2}ms heap={heap:.1}MB");
-            meter.set(format!(
-                "{:.0} fps · p95 {p95:.1} ms{}",
-                1000.0 / median.max(1.0),
-                if heap > 0.0 {
-                    format!(" · {heap:.0} MB")
-                } else {
-                    String::new()
-                }
-            ));
+    // Artwork thumbnails from the cache folder, served at /art/<path>.
+    dioxus_desktop::use_asset_handler("art", move |req, responder| {
+        use dioxus_desktop::wry::http::Response;
+        let raw = req.uri().path().trim_start_matches("/art/");
+        let path = percent_decode(raw);
+        let allowed = std::path::Path::new(&path).starts_with(&core().paths.cache);
+        let body = if allowed {
+            std::fs::read(&path).ok()
+        } else {
+            None
+        };
+        let resp = match body {
+            Some(b) => Response::builder()
+                .header("Content-Type", "image/jpeg")
+                .header("Cache-Control", "max-age=31536000")
+                .body(b),
+            None => Response::builder().status(404).body(Vec::new()),
+        };
+        if let Ok(r) = resp {
+            responder.respond(r);
         }
     });
 
-    let run_bench = move |_| {
-        spawn(async move {
-            bench.set("running…".into());
-            let mut eval = document::eval(BENCH_JS);
-            if let Ok((median, p95, max)) = eval.recv::<(f64, f64, f64)>().await {
-                tracing::info!(
-                    "tm-bench median={median:.2}ms p95={p95:.2}ms max={max:.2}ms reduce={}",
-                    reduce()
-                );
-                bench.set(format!(
-                    "scroll: median {median:.1} · p95 {p95:.1} · max {max:.1} ms"
-                ));
+    // Engine -> UI: poll status (cheap clone) and push changes into signals.
+    use_future(move || async move {
+        let mut last_queue = u64::MAX;
+        let mut last_err = 0;
+        let mut last_lib = 0;
+        loop {
+            let st = core().player.status();
+            if st.queue_version != last_queue {
+                last_queue = st.queue_version;
+                let mut q = app.queue;
+                q.set(core().player.queue());
             }
-        });
-    };
+            if st.error_seq != last_err {
+                if let Some(e) = &st.error {
+                    app.toast(e.clone());
+                }
+                last_err = st.error_seq;
+            }
+            let lv = core()
+                .library_version
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if lv != last_lib {
+                last_lib = lv;
+                app.refresh_library();
+            }
+            let mut status = app.status;
+            if *status.peek() != st {
+                status.set(st);
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    });
 
-    let win = Window::compute(scroll_top(), viewport(), ROW_H, tracks.len(), 6);
-    let now = &tracks[current()];
+    // Frame meter -> automatic Reduce effects.
+    use_future(move || async move {
+        // Ignore start-up (first paint, first scan): only sustained jank counts.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        let mut eval = document::eval(METER_JS);
+        let mut slow = 0;
+        while let Ok(median) = eval.recv::<f64>().await {
+            let busy = app.scanning.peek().is_some();
+            slow = if median > 22.0 && !busy { slow + 1 } else { 0 };
+            let mut auto = app.auto_reduce;
+            if slow >= 5 && !*auto.peek() && !app.settings.peek().reduce_effects {
+                tracing::warn!(
+                    "frame time degraded (median {median:.1} ms): reducing effects for this session"
+                );
+                auto.set(true);
+                app.toast("Frames dropped: effects reduced for now");
+            }
+        }
+    });
+
+    // Back handling.
+    use_future(move || async move {
+        let mut eval = document::eval(BACK_JS);
+        while let Ok(msg) = eval.recv::<String>().await {
+            if msg == "back" && !app.back() {
+                platform().exit_to_background();
+            }
+        }
+    });
+
+    // First launch: index music in the background (incremental afterwards).
+    use_hook(move || {
+        if platform().has_media_permission() {
+            rescan(app);
+        } else {
+            app.refresh_library();
+        }
+    });
+
+    let settings = app.settings.read().clone();
+    let tab = (app.tab)();
+    let stack = app.stack.read().clone();
+    let top = stack.last().cloned();
+    let on_tab = top.is_none();
+    let player_open = (app.player_open)();
+    let (hues, has_track, paused) = {
+        let st = app.status.read();
+        (
+            st.track.as_ref().map(|t| t.art_hues).unwrap_or((356, 330)),
+            st.track.is_some(),
+            st.state != PlayState::Playing,
+        )
+    };
     let class = format!(
-        "app{}{}",
-        if open() { " open" } else { "" },
-        if reduce() { " reduce-effects" } else { "" }
+        "app{}{}{}",
+        if settings.reduce_effects || (app.auto_reduce)() {
+            " reduce-effects"
+        } else {
+            ""
+        },
+        if player_open { " player-open" } else { "" },
+        if paused { " is-paused" } else { "" },
     );
-    let art_style = |t: &Track| format!("--a:{};--b:{}", t.art_hues.0, t.art_hues.1);
+    let screen_key = match &top {
+        Some(v) => format!("v{}-{}", stack.len(), view_title(v)),
+        None => format!("t{tab:?}"),
+    };
+    use_effect(use_reactive!(|screen_key| {
+        let _ = screen_key;
+        scroll_sig.set(0.0);
+    }));
 
     rsx! {
-        document::Stylesheet { href: format!("{ASSETS}/theme.css") }
-        document::Stylesheet { href: format!("{ASSETS}/app.css") }
-        div { class: "{class}",
-            div { class: "tm-backdrop" }
-            div { class: "app-hdr glass",
-                img { src: format!("{ASSETS}/logo-lockup.svg"), alt: "TecnoMusic" }
-                div { class: "grow" }
-                div { class: "stats", "{meter}\n{bench}" }
+        document::Stylesheet { href: "{ASSETS}/theme.css" }
+        document::Stylesheet { href: "{ASSETS}/app.css" }
+        div { class: "{class}", style: "--a:{hues.0};--b:{hues.1};--accent:{settings.accent};--accent-hi:{settings.accent}",
+            div { class: "ambient", i {} i {} i {} }
+
+            // Top bar: brand on tabs, back + title on detail views.
+            div { class: "topbar glass",
+                if let Some(v) = &top {
+                    button { class: "icon-btn press back", aria_label: "Back", onclick: move |_| { app.back(); }, Ico { icon: Icon::Back } }
+                    h1 { "{view_title(v)}" }
+                } else {
+                    h1 { img { class: "logo", src: "{ASSETS}/logo-lockup.svg", alt: "TecnoMusic" } }
+                    button { class: "icon-btn press", aria_label: "Search", onclick: move |_| { let mut t = app.tab; t.set(Tab::Search); }, Ico { icon: Icon::Search } }
+                }
             }
-            div {
-                id: "vlist",
-                class: "vlist",
-                onscroll: move |e: Event<ScrollData>| {
-                    scroll_top.set(e.scroll_top());
-                    viewport.set(f64::from(e.client_height()));
-                },
-                div { class: "vinner", style: "height: {win.total_height}px",
-                    for i in win.range() {
-                        {
-                            let t = &tracks[i];
-                            let row_class = if i == current() { "vrow press playing" } else { "vrow press" };
-                            let source = match t.source {
-                                Source::Local => "On this phone",
-                                Source::Downloaded => "Downloaded",
-                                Source::Online => "Online",
-                            };
-                            rsx! {
-                                div {
-                                    key: "{t.id}",
-                                    class: row_class,
-                                    style: "transform: translate3d(0, {i as f64 * ROW_H}px, 0)",
-                                    onclick: move |_| { current.set(i); playing.set(true); },
-                                    div { class: "art", style: art_style(t) }
-                                    div { class: "meta",
-                                        b { "{t.title}" }
-                                        small { "{t.artist} · {source}" }
-                                    }
-                                    span { class: "dur", "{t.duration_label()}" }
-                                }
-                            }
-                        }
+
+            div { key: "{screen_key}", class: "screen", onscroll: move |e| scroll_sig.set(e.data().scroll_top()),
+                match top {
+                    Some(View::Settings) => rsx! { Settings {} },
+                    Some(v) => rsx! { Detail { view: v } },
+                    None => match tab {
+                        Tab::Home => rsx! { Home {} },
+                        Tab::Search => rsx! { Search {} },
+                        Tab::Library => rsx! { Library {} },
+                        Tab::Downloads => rsx! { Downloads {} },
+                    },
+                }
+            }
+
+            if has_track { MiniPlayer {} }
+            nav { class: "nav glass",
+                for (label, icon, t) in [("Home", Icon::Home, Tab::Home), ("Search", Icon::Search, Tab::Search), ("Library", Icon::Library, Tab::Library), ("Downloads", Icon::Download, Tab::Downloads)] {
+                    button {
+                        key: "{label}",
+                        class: if tab == t && on_tab { "on" } else { "" },
+                        onclick: move |_| {
+                            let mut tb = app.tab;
+                            let mut s = app.stack;
+                            s.set(Vec::new());
+                            tb.set(t);
+                            platform().haptic();
+                        },
+                        Ico { icon } "{label}"
                     }
                 }
             }
-            div { class: "mini glass press", onclick: move |_| open.set(true),
-                div { class: "art", style: art_style(now) }
-                div { class: "meta", b { "{now.title}" } small { "{now.artist}" } }
-                button {
-                    class: "icon-btn press",
-                    aria_label: "Play or pause",
-                    onclick: move |e| { e.stop_propagation(); playing.toggle(); },
-                    Ico { icon: if playing() { Icon::Pause } else { Icon::Play } }
+            if has_track { Island {} }
+            FullPlayer {}
+            Sheets {}
+            Toast {}
+            if !settings.onboarded { Onboarding {} }
+        }
+    }
+}
+
+#[component]
+fn Toast() -> Element {
+    let mut toast = state::use_app().toast;
+    let current = toast();
+    use_effect(move || {
+        if let Some((_, seq)) = toast() {
+            spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1900)).await;
+                if toast.peek().as_ref().map(|t| t.1) == Some(seq) {
+                    toast.set(None);
                 }
-            }
-            nav { class: "nav glass",
-                button { class: "on", Ico { icon: Icon::Home } "Home" }
-                button { Ico { icon: Icon::Search } "Search" }
-                button { Ico { icon: Icon::Library } "Library" }
-                button { Ico { icon: Icon::Download } "Downloads" }
-            }
-            div { class: "player",
-                div { class: "wash", style: art_style(now) }
-                button { class: "icon-btn press", aria_label: "Close player", onclick: move |_| open.set(false), Ico { icon: Icon::Down } }
-                div { class: "art big-art", style: art_style(now) }
-                h4 { "{now.title}" }
-                p { "{now.artist} · {now.album}" }
-                div { class: "ctrls",
-                    button { class: "icon-btn press", aria_label: "Previous", onclick: move |_| current.set(current().saturating_sub(1)), Ico { icon: Icon::Prev } }
-                    button { class: "play-btn press", aria_label: "Play or pause", onclick: move |_| playing.toggle(), Ico { icon: if playing() { Icon::Pause } else { Icon::Play } } }
-                    button { class: "icon-btn press", aria_label: "Next", onclick: move |_| current.set((current() + 1) % SPIKE_ROWS), Ico { icon: Icon::Next } }
-                }
-                div { class: "bench",
-                    button { class: "chip press", onclick: move |_| { open.set(false); run_bench(()); }, "Run scroll test" }
-                    button { class: if reduce() { "chip on press" } else { "chip press" }, onclick: move |_| reduce.toggle(), "Reduce effects" }
+            });
+        }
+    });
+    rsx! {
+        if let Some((msg, seq)) = current {
+            div { key: "{seq}", class: "toast glass", role: "status", "{msg}" }
+        }
+    }
+}
+
+#[component]
+fn Onboarding() -> Element {
+    let app = state::use_app();
+    let android = platform().name() == "android";
+    rsx! {
+        div { class: "onboard",
+            img { src: "{ASSETS}/logo-lockup.svg", alt: "TecnoMusic" }
+            div { class: "card-g glass",
+                h2 { "Your music, beautifully played." }
+                p { "Play the music on this device, and stream or download Creative Commons music from Jamendo, Audius and the Internet Archive. Switch to Offline any time: nothing touches the network." }
+                div { style: "display:flex;gap:10px;flex-wrap:wrap",
+                    if android && !platform().has_media_permission() {
+                        button { class: "btn primary press", onclick: move |_| { platform().request_media_permission(); app.update_settings(|s| s.onboarded = true); }, "Allow music access" }
+                        button { class: "btn ghost press", onclick: move |_| app.update_settings(|s| s.onboarded = true), "Later" }
+                    } else {
+                        button { class: "btn primary press", onclick: move |_| app.update_settings(|s| s.onboarded = true), "Get started" }
+                    }
                 }
             }
         }
+    }
+}
+
+/// Decodes %XX escapes (the inverse of `tecno_core::net::enc`).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len() + 1
+            && let Some(v) = b
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn percent_decode_round_trips() {
+        let p = "/data/user/0/com.x/cache/art/ab cd é.jpg";
+        assert_eq!(super::percent_decode(&tecno_core::net::enc(p)), p);
     }
 }
