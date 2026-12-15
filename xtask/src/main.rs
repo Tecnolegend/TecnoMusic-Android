@@ -16,7 +16,9 @@ fn main() -> Result<()> {
         Some("preview") => brand::preview(&args[1..]),
         Some("design") => design_sync(),
         Some("help") | None => {
-            println!("usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html");
+            println!(
+                "usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html"
+            );
             Ok(())
         }
         Some(other) => bail!("unknown command `{other}` (try `cargo xtask help`)"),
@@ -32,7 +34,10 @@ fn design_sync() -> Result<()> {
     std::fs::create_dir_all(&to)?;
     for entry in std::fs::read_dir(&from)? {
         let path = entry?.path();
-        if matches!(path.extension().and_then(|e| e.to_str()), Some("css" | "woff2")) {
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("css" | "woff2")
+        ) {
             std::fs::copy(&path, to.join(path.file_name().unwrap_or_default()))?;
         }
     }
