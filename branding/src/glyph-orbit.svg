@@ -1,0 +1,20 @@
+<!-- TecnoMusic glyph, concept 3 "T-Orbit". Hand-written; 512 grid.
+     A solid T inside a ring; the ring's groove (knocked-out gap) cuts both ends
+     of the crossbar like a vinyl groove, and a small dot rides the ring as the
+     needle. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <mask id="groove" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#fff"/>
+      <circle cx="256" cy="256" r="196" fill="none" stroke="#000" stroke-width="58"/>
+    </mask>
+  </defs>
+  <g fill="#FFFFFF">
+    <g mask="url(#groove)">
+      <rect x="62" y="132" width="388" height="72" rx="36"/>
+      <rect x="220" y="132" width="72" height="272" rx="36"/>
+    </g>
+    <circle cx="256" cy="256" r="196" fill="none" stroke="#FFFFFF" stroke-width="24"/>
+    <circle id="needle" cx="394.6" cy="394.6" r="28"/>
+  </g>
+</svg>

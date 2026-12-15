@@ -1,0 +1,6 @@
+<!-- TecnoMusic wordmark source. Inter ExtraBold (800), tight tracking.
+     #TECNO / #MUSIC are placeholders that xtask fills per variant; xtask
+     outlines the text so the exported SVGs need no font installed. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 260" width="1400" height="260">
+  <text x="20" y="200" font-family="Inter" font-weight="800" font-size="200" letter-spacing="-9"><tspan fill="#TECNO">Tecno</tspan><tspan fill="#MUSIC">Music</tspan></text>
+</svg>

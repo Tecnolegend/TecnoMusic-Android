@@ -1,0 +1,9 @@
+<!-- TecnoMusic glyph, concept 2 "T-Pulse". Hand-written; 512 grid.
+     A heartbeat trace fused into the letter: the crossbar runs flat, kicks up
+     into one sharp peak and dips before the stem, then runs flat again. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <path id="stem" d="M256 168 V396" stroke-width="80"/>
+    <path id="bar" d="M104 168 H150 L182 104 L220 216 L244 168 H408" stroke-width="60"/>
+  </g>
+</svg>

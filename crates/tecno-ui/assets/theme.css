@@ -1,0 +1,142 @@
+/* TecnoMusic "Crimson Glass" design tokens. Single source of truth for colour,
+   glass, radius, type and motion. Shared by the Dioxus UI (crates/tecno-ui) and
+   the HTML design preview (docs/design/preview). Keep branding colours in sync
+   with xtask/src/brand.rs. */
+
+@font-face { font-family: "Inter"; font-weight: 400; font-display: block; src: url("Inter-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 500; font-display: block; src: url("Inter-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 600; font-display: block; src: url("Inter-SemiBold.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 700; font-display: block; src: url("Inter-Bold.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 800; font-display: block; src: url("Inter-ExtraBold.woff2") format("woff2"); }
+
+:root {
+  /* Surfaces */
+  --bg-0: #050506;
+  --bg-1: #0B0B0E;
+  --bg-2: #141418;
+  --bg-3: #1C1C22;
+
+  /* Brand red */
+  --red-400: #FF3B45;
+  --red-500: #E5171F;
+  --red-600: #C20F18;
+  --red-glow: rgba(255, 40, 55, .35);
+  --accent: var(--red-500);          /* user-selectable theme accent */
+  --accent-hi: var(--red-400);
+
+  /* Text contrast on --bg-0: 20.4:1 / 10.4:1 / 6.5:1. --text-3 is .56 (not the
+     brief's .48, which is 4.9:1) to keep margin on glass. Red text on dark uses
+     --red-400 (5.8:1); --red-500 is 4.3:1, so use it for fills, not small text.
+     White on --red-500 fills is 4.7:1. */
+  --text-1: #FFFFFF;
+  --text-2: rgba(255, 255, 255, .72);
+  --text-3: rgba(255, 255, 255, .56);
+
+  /* Glass */
+  --glass-bg: rgba(255, 255, 255, .06);
+  --glass-bg-strong: rgba(22, 22, 28, .62);
+  --glass-border: rgba(255, 255, 255, .12);
+  --glass-blur: 24px;
+  --glass-filter: blur(var(--glass-blur)) saturate(160%);
+
+  /* Shape */
+  --radius-s: 10px;
+  --radius-m: 16px;
+  --radius-l: 24px;
+  --radius-pill: 999px;
+
+  /* Spacing scale (4 px grid) */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+
+  /* Type */
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-xs: 12px; --fs-s: 13px; --fs-m: 15px; --fs-l: 18px; --fs-xl: 24px; --fs-2xl: 32px;
+  --track-tight: -0.02em;
+
+  /* Motion: springs approximated with overshooting curves; transform/opacity only. */
+  --ease-out: cubic-bezier(.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
+  --dur-fast: 140ms;
+  --dur-med: 260ms;
+  --dur-slow: 420ms;
+
+  /* Layout */
+  --touch: 48px;
+  --nav-h: 64px;
+  --mini-h: 64px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ---------------------------------------------------------------- base --- */
+*, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg-0); color: var(--text-1); }
+body {
+  font-family: var(--font);
+  font-size: var(--fs-m);
+  font-feature-settings: "tnum" 1, "cv11" 1;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+  user-select: none;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+
+/* Brand background: red-to-black wash, drifting very slowly. */
+.tm-backdrop {
+  position: fixed; inset: -20%; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(60% 45% at 15% 0%, rgba(194, 15, 24, .55), transparent 70%),
+    radial-gradient(50% 40% at 100% 100%, rgba(255, 59, 69, .16), transparent 70%),
+    var(--bg-0);
+  animation: tm-drift 40s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes tm-drift { to { transform: translate3d(4%, 3%, 0) scale(1.05); } }
+
+/* ---------------------------------------------------------------- glass --- */
+.glass {
+  background: var(--glass-bg-strong);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 8px 32px rgba(0, 0, 0, .35);
+}
+.glass::after { /* faint noise so large glass panels do not band */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .05;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='96' height='96' filter='url(%23n)'/></svg>");
+}
+.glass.active, .glass:focus-within { box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 0 0 1px rgba(255,59,69,.35), 0 8px 32px var(--red-glow); }
+
+/* "Reduce effects": no live blur, no drift, no noise; also auto-applied when
+   frame time degrades. */
+.reduce-effects .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(20, 20, 25, .96); }
+.reduce-effects .glass::after, .reduce-effects .tm-backdrop { animation: none; display: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+}
+
+/* ------------------------------------------------------------ controls --- */
+.press { transition: transform var(--dur-fast) var(--ease-out); }
+.press:active { transform: scale(.94); }
+.icon-btn { width: var(--touch); height: var(--touch); display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--text-1); }
+.icon-btn svg { width: 24px; height: 24px; }
+.play-btn { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: var(--text-1); color: var(--bg-0); box-shadow: 0 8px 28px var(--red-glow); }
+.play-btn svg { width: 30px; height: 30px; }
+.chip { height: 36px; padding: 0 var(--sp-4); border-radius: var(--radius-pill); display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-s); font-weight: 600; background: var(--glass-bg); border: 1px solid var(--glass-border); color: var(--text-2); }
+.chip.on { background: var(--text-1); color: var(--bg-0); border-color: transparent; }
+
+/* Album art placeholder: Rust/JS supply --a/--b hues per track. */
+.art { border-radius: var(--radius-s); background: linear-gradient(135deg, hsl(var(--a, 355) 80% 55%), hsl(var(--b, 280) 70% 22%)); flex: none; position: relative; overflow: hidden; }
+.art::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at 30% 25%, rgba(255,255,255,.35), transparent 55%); }
+
+/* Skeleton shimmer */
+.skeleton { background: linear-gradient(90deg, var(--bg-2) 0%, var(--bg-3) 50%, var(--bg-2) 100%); background-size: 200% 100%; animation: tm-shimmer 1.2s linear infinite; border-radius: var(--radius-s); }
+@keyframes tm-shimmer { to { background-position: -200% 0; } }
+
+/* Equaliser bars (now-playing indicator) */
+.eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+.eq i { width: 3px; height: 100%; border-radius: 2px; background: var(--accent-hi); transform-origin: bottom; animation: tm-eq .9s ease-in-out infinite; }
+.eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
+.eq.paused i { animation-play-state: paused; }
+@keyframes tm-eq { 0%,100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }

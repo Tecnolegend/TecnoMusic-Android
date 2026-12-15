@@ -1,0 +1,12 @@
+[package]
+name = "tecno-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "TecnoMusic engine: playback, library, providers. Pure Rust, no UI or Android types."
+
+[dependencies]
+
+[lints]
+workspace = true
