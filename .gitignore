@@ -13,3 +13,5 @@ keystore.properties
 *.log
 /docs/design/preview/assets/
 /dist
+signing.properties
+/keys/
