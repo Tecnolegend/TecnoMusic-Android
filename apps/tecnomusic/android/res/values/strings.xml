@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Overlaid onto dx's generated Gradle project by `cargo xtask android`. -->
+<resources>
+    <string name="app_name">TecnoMusic</string>
+</resources>

@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: "30.0.16248370"
+  ANDROID_PLATFORM: "android-36"
+  BUILD_TOOLS: "37.0.0"
+  DX_VERSION: "0.7.10"
+  DX_TELEMETRY_ENABLED: "false"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy (engine, tooling)
+        run: cargo clippy -p tecno-core -p xtask --all-targets -- -D warnings
+      - name: clippy (UI, web renderer)
+        run: cargo clippy -p tecno-ui -p tecnomusic --features tecnomusic/web --target wasm32-unknown-unknown -- -D warnings
+      - name: test
+        run: cargo test -p tecno-core -p tecno-ui -p xtask
+      - name: brand assets are up to date
+        run: |
+          cargo xtask brand
+          git diff --exit-code --stat -- branding docs/design/logo-options.png crates/tecno-ui/assets
+
+  android:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: SDK packages
+        run: sdkmanager "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}"
+      - uses: cargo-bins/cargo-binstall@main
+      - name: dioxus-cli
+        run: cargo binstall -y dioxus-cli@${DX_VERSION}
+      - name: build APK (arm64, release)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+        run: cargo xtask android --target aarch64-linux-android
+      - name: 16 KB page-size checks
+        run: |
+          apk=dist/tecnomusic-arm64-v8a-release.apk
+          "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/zipalign" -c -P 16 -v 4 "$apk" | tail -3
+          mkdir -p /tmp/apk && unzip -o -q "$apk" 'lib/*' -d /tmp/apk
+          objdump="$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          for so in /tmp/apk/lib/*/*.so; do
+            echo "$so"; "$objdump" -p "$so" | grep LOAD | awk '{ if ($NF != "2**14" && $NF != "2**16") { print "not 16 KB aligned: " $NF; exit 1 } }'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tecnomusic-arm64-apk
+          path: dist/*.apk

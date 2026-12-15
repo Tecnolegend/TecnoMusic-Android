@@ -4,6 +4,7 @@
 //! `docs/design/logo-options.png` from the hand-written SVG sources in
 //! `branding/src/`. Nothing in `branding/export/` is edited by hand.
 
+mod android;
 mod brand;
 mod raster;
 
@@ -15,9 +16,10 @@ fn main() -> Result<()> {
         Some("brand") => brand::run(),
         Some("preview") => brand::preview(&args[1..]),
         Some("design") => design_sync(),
+        Some("android") => android::run(&args[1..]),
         Some("help") | None => {
             println!(
-                "usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html"
+                "usage: cargo xtask <command>\n\ncommands:\n  brand   regenerate all brand assets from branding/src/*.svg\n  design  copy theme.css + fonts next to docs/design/preview/index.html\n  android build the APK with dx + TecnoMusic resources into dist/ [--target T] [--debug]"
             );
             Ok(())
         }
@@ -36,7 +38,7 @@ fn design_sync() -> Result<()> {
         let path = entry?.path();
         if matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("css" | "woff2")
+            Some("css" | "woff2" | "svg")
         ) {
             std::fs::copy(&path, to.join(path.file_name().unwrap_or_default()))?;
         }

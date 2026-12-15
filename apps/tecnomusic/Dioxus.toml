@@ -1,0 +1,18 @@
+[application]
+name = "tecnomusic"
+# NDK API level the Rust code links against (Android 11).
+android_min_sdk_version = 30
+
+[web.app]
+title = "TecnoMusic"
+
+[bundle]
+identifier = "com.tecnolegend.tecnomusic"
+publisher = "Tecnolegend"
+copyright = "Copyright (c) 2026 Tecnolegend. All rights reserved."
+short_description = "Your music. Online or offline. Faster than anything else."
+
+[android]
+min_sdk = 30
+target_sdk = 36
+compile_sdk = 36
