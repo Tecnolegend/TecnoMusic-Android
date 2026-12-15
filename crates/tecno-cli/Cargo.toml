@@ -1,0 +1,16 @@
+[package]
+name = "tecno-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "TecnoMusic engine harness: play files, scan folders, query providers."
+
+[dependencies]
+tecno-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

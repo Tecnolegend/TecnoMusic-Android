@@ -1,12 +1,22 @@
-//! TecnoMusic engine: playback, library, providers and settings.
-//!
-//! Pure Rust: no UI, no Android or Windows types. UI shells talk to it through
-//! plain data and commands, so the same engine runs on every platform.
+//! TecnoMusic engine: playback, library, providers, downloads and settings.
+//! Pure Rust; no UI or platform types.
 
+pub mod core;
 pub mod demo;
+pub mod downloads;
+pub mod library;
+pub mod lyrics;
 pub mod model;
+pub mod net;
+pub mod player;
+pub mod providers;
+pub mod queue;
+pub mod scanner;
+pub mod testutil;
 
-pub use model::{Source, Track};
+pub use crate::core::{Core, Paths, Settings, background};
+pub use model::{Group, Playlist, Provider, Source, Track};
+pub use player::{Command, PlayState, Player, Status};
 
-/// Engine version, shown in About.
+/// Engine version, shown in Settings > About.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

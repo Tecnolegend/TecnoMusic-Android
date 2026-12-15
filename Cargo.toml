@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/tecno-core", "crates/tecno-ui", "apps/tecnomusic", "xtask"]
-default-members = ["crates/tecno-core", "crates/tecno-ui", "xtask"]
+members = ["crates/tecno-core", "crates/tecno-ui", "crates/tecno-cli", "apps/tecnomusic", "xtask"]
+default-members = ["crates/tecno-core", "crates/tecno-cli", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
