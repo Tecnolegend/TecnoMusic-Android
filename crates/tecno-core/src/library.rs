@@ -1,0 +1,604 @@
+//! Music library: SQLite with an FTS5 index for instant search. Holds local
+//! and downloaded tracks, favourites, playlists, play history and settings.
+
+use std::path::Path;
+
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::model::{Group, Playlist, Provider, Source, Track};
+
+const SCHEMA_VERSION: i64 = 1;
+
+pub struct Library {
+    conn: Mutex<Connection>,
+}
+
+const TRACK_COLS: &str = "id, title, artist, album, duration_ms, source, provider, location, \
+     artwork, licence, download_allowed, download_url, genre, track_no, year, hue_a, hue_b";
+
+fn row_to_track(r: &Row<'_>) -> rusqlite::Result<Track> {
+    Ok(Track {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        artist: r.get(2)?,
+        album: r.get(3)?,
+        duration_ms: r.get(4)?,
+        source: Source::parse(&r.get::<_, String>(5)?),
+        provider: r
+            .get::<_, Option<String>>(6)?
+            .and_then(|p| Provider::parse(&p)),
+        location: r.get(7)?,
+        artwork: r.get(8)?,
+        licence: r.get(9)?,
+        download_allowed: r.get(10)?,
+        download_url: r.get(11)?,
+        genre: r.get(12)?,
+        track_no: r.get(13)?,
+        year: r.get(14)?,
+        art_hues: (r.get(15)?, r.get(16)?),
+    })
+}
+
+/// How the Library screen sorts songs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Recent,
+    Title,
+    Artist,
+    Album,
+}
+
+impl Library {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Self> {
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS tracks(
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL, source TEXT NOT NULL, provider TEXT, location TEXT NOT NULL,
+                artwork TEXT, licence TEXT, download_allowed INTEGER NOT NULL DEFAULT 0,
+                download_url TEXT, genre TEXT, track_no INTEGER, year INTEGER,
+                hue_a INTEGER NOT NULL DEFAULT 0, hue_b INTEGER NOT NULL DEFAULT 0,
+                mtime INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             CREATE INDEX IF NOT EXISTS tracks_location ON tracks(location);
+             CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+                title, artist, album, genre, content='tracks', content_rowid='rowid',
+                tokenize='unicode61 remove_diacritics 2');
+             CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN
+                INSERT INTO tracks_fts(rowid, title, artist, album, genre)
+                VALUES (new.rowid, new.title, new.artist, new.album, coalesce(new.genre,''));
+             END;
+             CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN
+                INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, genre)
+                VALUES ('delete', old.rowid, old.title, old.artist, old.album, coalesce(old.genre,''));
+             END;
+             CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE ON tracks BEGIN
+                INSERT INTO tracks_fts(tracks_fts, rowid, title, artist, album, genre)
+                VALUES ('delete', old.rowid, old.title, old.artist, old.album, coalesce(old.genre,''));
+                INSERT INTO tracks_fts(rowid, title, artist, album, genre)
+                VALUES (new.rowid, new.title, new.artist, new.album, coalesce(new.genre,''));
+             END;
+             CREATE TABLE IF NOT EXISTS favourites(track_id TEXT PRIMARY KEY,
+                track_json TEXT NOT NULL, added_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+                created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             CREATE TABLE IF NOT EXISTS playlist_items(playlist_id INTEGER NOT NULL
+                REFERENCES playlists(id) ON DELETE CASCADE, position INTEGER NOT NULL,
+                track_json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS plays(track_id TEXT NOT NULL, track_json TEXT NOT NULL,
+                played_at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             CREATE INDEX IF NOT EXISTS plays_at ON plays(played_at);
+             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS searches(query TEXT PRIMARY KEY, at INTEGER NOT NULL);",
+        )?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Library {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    // ------------------------------------------------------------- tracks --
+
+    pub fn upsert(&self, t: &Track, mtime: i64, size: i64) -> rusqlite::Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO tracks(id, title, artist, album, duration_ms, source, provider, location,
+                artwork, licence, download_allowed, download_url, genre, track_no, year, hue_a, hue_b,
+                mtime, size)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, artist=excluded.artist,
+                album=excluded.album, duration_ms=excluded.duration_ms, source=excluded.source,
+                provider=excluded.provider, location=excluded.location, artwork=excluded.artwork,
+                licence=excluded.licence, download_allowed=excluded.download_allowed,
+                download_url=excluded.download_url, genre=excluded.genre, track_no=excluded.track_no,
+                year=excluded.year, hue_a=excluded.hue_a, hue_b=excluded.hue_b,
+                mtime=excluded.mtime, size=excluded.size",
+            params![
+                t.id,
+                t.title,
+                t.artist,
+                t.album,
+                t.duration_ms,
+                t.source.as_str(),
+                t.provider.map(|p| p.as_str()),
+                t.location,
+                t.artwork,
+                t.licence,
+                t.download_allowed,
+                t.download_url,
+                t.genre,
+                t.track_no,
+                t.year,
+                t.art_hues.0,
+                t.art_hues.1,
+                mtime,
+                size
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// (mtime, size) for an indexed file, to skip unchanged files on rescan.
+    pub fn file_stamp(&self, location: &str) -> Option<(i64, i64)> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT mtime, size FROM tracks WHERE location=?1",
+                [location],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn get(&self, id: &str) -> Option<Track> {
+        let sql = format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1");
+        self.conn
+            .lock()
+            .query_row(&sql, [id], row_to_track)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn remove(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn
+            .lock()
+            .execute("DELETE FROM tracks WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Removes local tracks whose files are gone. Returns how many.
+    pub fn prune_missing(&self) -> usize {
+        let locs: Vec<(String, String)> = {
+            let c = self.conn.lock();
+            let Ok(mut st) = c.prepare("SELECT id, location FROM tracks WHERE source != 'online'")
+            else {
+                return 0;
+            };
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        let mut n = 0;
+        for (id, loc) in locs {
+            if !Path::new(&loc).exists() && self.remove(&id).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    fn query(&self, sql: &str, p: impl rusqlite::Params) -> Vec<Track> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare(sql) else {
+            return Vec::new();
+        };
+        st.query_map(p, row_to_track)
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn tracks(&self, source: Option<Source>, sort: Sort) -> Vec<Track> {
+        let order = match sort {
+            Sort::Recent => "added_at DESC, title COLLATE NOCASE",
+            Sort::Title => "title COLLATE NOCASE",
+            Sort::Artist => "artist COLLATE NOCASE, album COLLATE NOCASE, track_no",
+            Sort::Album => "album COLLATE NOCASE, track_no, title COLLATE NOCASE",
+        };
+        match source {
+            Some(s) => self.query(
+                &format!("SELECT {TRACK_COLS} FROM tracks WHERE source=?1 ORDER BY {order}"),
+                [s.as_str()],
+            ),
+            None => self.query(
+                &format!("SELECT {TRACK_COLS} FROM tracks ORDER BY {order}"),
+                [],
+            ),
+        }
+    }
+
+    pub fn count(&self, source: Option<Source>) -> u32 {
+        let c = self.conn.lock();
+        match source {
+            Some(s) => c.query_row(
+                "SELECT count(*) FROM tracks WHERE source=?1",
+                [s.as_str()],
+                |r| r.get(0),
+            ),
+            None => c.query_row("SELECT count(*) FROM tracks", [], |r| r.get(0)),
+        }
+        .unwrap_or(0)
+    }
+
+    pub fn album_tracks(&self, album: &str) -> Vec<Track> {
+        self.query(
+            &format!(
+                "SELECT {TRACK_COLS} FROM tracks WHERE album=?1 ORDER BY track_no, title COLLATE NOCASE"
+            ),
+            [album],
+        )
+    }
+
+    pub fn artist_tracks(&self, artist: &str) -> Vec<Track> {
+        self.query(
+            &format!(
+                "SELECT {TRACK_COLS} FROM tracks WHERE artist=?1 ORDER BY album COLLATE NOCASE, track_no"
+            ),
+            [artist],
+        )
+    }
+
+    pub fn albums(&self) -> Vec<Group> {
+        self.groups(
+            "SELECT album, min(artist), count(*), max(artwork), min(hue_a), min(hue_b) FROM tracks
+             WHERE album != '' GROUP BY album ORDER BY album COLLATE NOCASE",
+        )
+    }
+
+    pub fn artists(&self) -> Vec<Group> {
+        self.groups(
+            "SELECT artist, count(DISTINCT album) || ' albums', count(*), max(artwork), min(hue_a), min(hue_b)
+             FROM tracks WHERE artist != '' GROUP BY artist ORDER BY artist COLLATE NOCASE",
+        )
+    }
+
+    fn groups(&self, sql: &str) -> Vec<Group> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare(sql) else {
+            return Vec::new();
+        };
+        st.query_map([], |r| {
+            Ok(Group {
+                name: r.get(0)?,
+                subtitle: r.get(1)?,
+                count: r.get(2)?,
+                artwork: r.get(3)?,
+                art_hues: (r.get(4)?, r.get(5)?),
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Full-text search with prefix matching ("neo ra" finds "Neon Rain").
+    pub fn search(&self, query: &str, limit: usize) -> Vec<Track> {
+        let fts: Vec<String> = query
+            .split_whitespace()
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+            })
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\"{w}\"*"))
+            .collect();
+        if fts.is_empty() {
+            return Vec::new();
+        }
+        let cols = TRACK_COLS
+            .split(", ")
+            .map(|c| format!("t.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.query(
+            &format!(
+                "SELECT {cols} FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
+                 WHERE tracks_fts MATCH ?1 ORDER BY bm25(tracks_fts, 10.0, 5.0, 3.0, 1.0) LIMIT ?2"
+            ),
+            params![fts.join(" "), limit as i64],
+        )
+    }
+
+    // --------------------------------------------------------- favourites --
+
+    pub fn is_favourite(&self, id: &str) -> bool {
+        self.conn
+            .lock()
+            .query_row("SELECT 1 FROM favourites WHERE track_id=?1", [id], |_| {
+                Ok(())
+            })
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Toggles; returns the new state.
+    pub fn toggle_favourite(&self, t: &Track) -> bool {
+        let c = self.conn.lock();
+        let removed = c
+            .execute("DELETE FROM favourites WHERE track_id=?1", [&t.id])
+            .unwrap_or(0);
+        if removed > 0 {
+            return false;
+        }
+        let json = serde_json::to_string(t).unwrap_or_default();
+        c.execute(
+            "INSERT INTO favourites(track_id, track_json) VALUES (?1, ?2)",
+            params![t.id, json],
+        )
+        .is_ok()
+    }
+
+    pub fn favourites(&self) -> Vec<Track> {
+        self.json_tracks(
+            "SELECT track_json FROM favourites ORDER BY added_at DESC",
+            [],
+        )
+    }
+
+    pub fn favourite_ids(&self) -> Vec<String> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare("SELECT track_id FROM favourites") else {
+            return Vec::new();
+        };
+        st.query_map([], |r| r.get(0))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    fn json_tracks(&self, sql: &str, p: impl rusqlite::Params) -> Vec<Track> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare(sql) else {
+            return Vec::new();
+        };
+        st.query_map(p, |r| r.get::<_, String>(0))
+            .map(|it| {
+                it.flatten()
+                    .filter_map(|j| serde_json::from_str(&j).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    // ---------------------------------------------------------- playlists --
+
+    pub fn playlists(&self) -> Vec<Playlist> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare(
+            "SELECT p.id, p.name, (SELECT count(*) FROM playlist_items i WHERE i.playlist_id=p.id)
+             FROM playlists p ORDER BY p.created_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map([], |r| {
+            Ok(Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    pub fn create_playlist(&self, name: &str) -> i64 {
+        let c = self.conn.lock();
+        let _ = c.execute("INSERT INTO playlists(name) VALUES (?1)", [name.trim()]);
+        c.last_insert_rowid()
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) {
+        let _ = self.conn.lock().execute(
+            "UPDATE playlists SET name=?2 WHERE id=?1",
+            params![id, name],
+        );
+    }
+
+    pub fn delete_playlist(&self, id: i64) {
+        let _ = self
+            .conn
+            .lock()
+            .execute("DELETE FROM playlists WHERE id=?1", [id]);
+    }
+
+    pub fn add_to_playlist(&self, id: i64, t: &Track) {
+        let c = self.conn.lock();
+        let json = serde_json::to_string(t).unwrap_or_default();
+        let _ = c.execute(
+            "INSERT INTO playlist_items(playlist_id, position, track_json)
+             VALUES (?1, coalesce((SELECT max(position)+1 FROM playlist_items WHERE playlist_id=?1), 0), ?2)",
+            params![id, json],
+        );
+    }
+
+    pub fn remove_from_playlist(&self, id: i64, position: usize) {
+        let c = self.conn.lock();
+        let _ = c.execute(
+            "DELETE FROM playlist_items WHERE rowid = (SELECT rowid FROM playlist_items
+             WHERE playlist_id=?1 ORDER BY position LIMIT 1 OFFSET ?2)",
+            params![id, position as i64],
+        );
+    }
+
+    pub fn playlist_tracks(&self, id: i64) -> Vec<Track> {
+        self.json_tracks(
+            "SELECT track_json FROM playlist_items WHERE playlist_id=?1 ORDER BY position",
+            [id],
+        )
+    }
+
+    // ------------------------------------------------------------ history --
+
+    pub fn record_play(&self, t: &Track) {
+        let json = serde_json::to_string(t).unwrap_or_default();
+        let _ = self.conn.lock().execute(
+            "INSERT INTO plays(track_id, track_json) VALUES (?1, ?2)",
+            params![t.id, json],
+        );
+    }
+
+    /// Most recently played distinct tracks.
+    pub fn recently_played(&self, limit: usize) -> Vec<Track> {
+        self.json_tracks(
+            "SELECT track_json FROM plays WHERE rowid IN
+               (SELECT max(rowid) FROM plays GROUP BY track_id)
+             ORDER BY played_at DESC, rowid DESC LIMIT ?1",
+            [limit as i64],
+        )
+    }
+
+    /// Most played tracks in the last 30 days.
+    pub fn most_played(&self, limit: usize) -> Vec<Track> {
+        self.json_tracks(
+            "SELECT max(track_json) FROM plays WHERE played_at > strftime('%s','now') - 2592000
+             GROUP BY track_id ORDER BY count(*) DESC LIMIT ?1",
+            [limit as i64],
+        )
+    }
+
+    pub fn remember_search(&self, q: &str) {
+        let q = q.trim();
+        if q.len() < 2 {
+            return;
+        }
+        let _ = self.conn.lock().execute(
+            "INSERT INTO searches(query, at) VALUES (?1, strftime('%s','now'))
+             ON CONFLICT(query) DO UPDATE SET at=excluded.at",
+            [q],
+        );
+    }
+
+    pub fn recent_searches(&self, limit: usize) -> Vec<String> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare("SELECT query FROM searches ORDER BY at DESC LIMIT ?1") else {
+            return Vec::new();
+        };
+        st.query_map([limit as i64], |r| r.get(0))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_searches(&self) {
+        let _ = self.conn.lock().execute("DELETE FROM searches", []);
+    }
+
+    // ----------------------------------------------------------- settings --
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .lock()
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) {
+        let _ = self.conn.lock().execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(id: &str, title: &str, artist: &str, album: &str) -> Track {
+        let mut t = Track::new(id, title, format!("/music/{id}.mp3"));
+        t.artist = artist.into();
+        t.album = album.into();
+        t
+    }
+
+    #[test]
+    fn search_uses_prefixes_and_ranks_titles() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.upsert(&t("a", "Neon Rain", "Kaia Vos", "Afterglow"), 0, 0)
+            .unwrap();
+        lib.upsert(&t("b", "Cold Light", "Neon Kids", "Polar"), 0, 0)
+            .unwrap();
+        lib.upsert(&t("c", "Café Noir", "Mira", "Polar"), 0, 0)
+            .unwrap();
+        let r = lib.search("neo ra", 10);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].id, "a");
+        let r = lib.search("neon", 10);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].id, "a", "title matches rank above artist matches");
+        assert_eq!(lib.search("cafe", 10)[0].id, "c", "diacritics are folded");
+        assert!(lib.search("\"*)", 10).is_empty());
+    }
+
+    #[test]
+    fn updates_keep_the_index_in_sync() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.upsert(&t("a", "Old Name", "x", "y"), 1, 1).unwrap();
+        lib.upsert(&t("a", "New Name", "x", "y"), 2, 2).unwrap();
+        assert!(lib.search("old", 5).is_empty());
+        assert_eq!(lib.search("new", 5).len(), 1);
+        assert_eq!(lib.file_stamp("/music/a.mp3"), Some((2, 2)));
+        lib.remove("a").unwrap();
+        assert!(lib.search("new", 5).is_empty());
+    }
+
+    #[test]
+    fn favourites_playlists_history_settings() {
+        let lib = Library::open_in_memory().unwrap();
+        let a = t("a", "A", "x", "y");
+        assert!(lib.toggle_favourite(&a));
+        assert!(lib.is_favourite("a"));
+        assert_eq!(lib.favourites().len(), 1);
+        assert!(!lib.toggle_favourite(&a));
+        let p = lib.create_playlist("Road trip");
+        lib.add_to_playlist(p, &a);
+        lib.add_to_playlist(p, &t("b", "B", "x", "y"));
+        assert_eq!(lib.playlists()[0].count, 2);
+        lib.remove_from_playlist(p, 0);
+        assert_eq!(lib.playlist_tracks(p)[0].id, "b");
+        lib.record_play(&a);
+        lib.record_play(&a);
+        assert_eq!(lib.recently_played(10).len(), 1);
+        lib.set_setting("k", "v");
+        assert_eq!(lib.setting("k").as_deref(), Some("v"));
+        lib.remember_search("lofi");
+        assert_eq!(lib.recent_searches(5), vec!["lofi".to_string()]);
+    }
+
+    #[test]
+    fn groups_albums_and_artists() {
+        let lib = Library::open_in_memory().unwrap();
+        lib.upsert(&t("a", "A", "Kaia", "One"), 0, 0).unwrap();
+        lib.upsert(&t("b", "B", "Kaia", "Two"), 0, 0).unwrap();
+        assert_eq!(lib.albums().len(), 2);
+        assert_eq!(lib.artists()[0].count, 2);
+        assert_eq!(lib.artist_tracks("Kaia").len(), 2);
+    }
+}

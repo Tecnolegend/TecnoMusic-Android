@@ -1,0 +1,289 @@
+//! The only door to the network. Every HTTP request in TecnoMusic goes through
+//! [`Net`], which refuses everything while Offline mode is on, so "Offline
+//! makes zero network requests" holds by construction.
+
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use symphonia::core::io::MediaSource;
+
+#[derive(Debug, thiserror::Error)]
+pub enum NetError {
+    #[error("offline mode is on")]
+    Offline,
+    #[error("network error: {0}")]
+    Http(String),
+    #[error("unexpected response: {0}")]
+    Decode(String),
+}
+
+pub type NetResult<T> = Result<T, NetError>;
+
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+const USER_AGENT: &str = concat!("TecnoMusic/", env!("CARGO_PKG_VERSION"));
+
+/// Global network gate.
+pub struct Net;
+
+impl Net {
+    pub fn set_offline(offline: bool) {
+        OFFLINE.store(offline, Ordering::SeqCst);
+    }
+
+    pub fn is_offline() -> bool {
+        OFFLINE.load(Ordering::SeqCst)
+    }
+
+    fn agent() -> NetResult<&'static ureq::Agent> {
+        if Net::is_offline() {
+            return Err(NetError::Offline);
+        }
+        Ok(AGENT.get_or_init(|| {
+            // ring provider: cross-compiles to Android without cmake/NASM. Its
+            // deprecation only concerns post-quantum key exchange.
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let config = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(10)))
+                .timeout_recv_response(Some(Duration::from_secs(20)))
+                .user_agent(USER_AGENT)
+                .build();
+            ureq::Agent::new_with_config(config)
+        }))
+    }
+
+    /// GET and parse JSON.
+    pub fn get_json(url: &str) -> NetResult<serde_json::Value> {
+        let agent = Net::agent()?;
+        let mut resp = agent
+            .get(url)
+            .call()
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        resp.body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_json::<serde_json::Value>()
+            .map_err(|e| NetError::Decode(e.to_string()))
+    }
+
+    /// GET returning a streaming reader and the content length if known.
+    pub fn get_reader(url: &str) -> NetResult<(Box<dyn Read + Send>, Option<u64>)> {
+        Self::get_reader_from(url, 0)
+    }
+
+    fn get_reader_from(url: &str, offset: u64) -> NetResult<(Box<dyn Read + Send>, Option<u64>)> {
+        let agent = Net::agent()?;
+        let mut req = agent.get(url);
+        if offset > 0 {
+            req = req.header("Range", &format!("bytes={offset}-"));
+        }
+        let resp = req.call().map_err(|e| NetError::Http(e.to_string()))?;
+        let len = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+        Ok((Box::new(reader), len))
+    }
+
+    /// Download to bytes (artwork, small files).
+    pub fn get_bytes(url: &str, limit: u64) -> NetResult<Vec<u8>> {
+        let (mut r, _) = Net::get_reader(url)?;
+        let mut out = Vec::new();
+        r.by_ref()
+            .take(limit)
+            .read_to_end(&mut out)
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        Ok(out)
+    }
+}
+
+/// Percent-encodes a query value.
+pub fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Progressive HTTP source for streaming playback: a background thread fills an
+/// in-memory buffer while the decoder reads; reads past the downloaded range
+/// block until the bytes arrive. Seekable once the length is known.
+pub struct HttpSource {
+    shared: Arc<(Mutex<Fill>, Condvar)>,
+    pos: u64,
+}
+
+#[derive(Default)]
+struct Fill {
+    data: Vec<u8>,
+    len: Option<u64>,
+    done: bool,
+    error: Option<String>,
+    cancelled: bool,
+}
+
+impl HttpSource {
+    pub fn open(url: &str) -> NetResult<Self> {
+        let (mut reader, len) = Net::get_reader(url)?;
+        let shared = Arc::new((
+            Mutex::new(Fill {
+                data: Vec::with_capacity(len.unwrap_or(4 << 20) as usize),
+                len,
+                ..Default::default()
+            }),
+            Condvar::new(),
+        ));
+        let bg = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("tm-stream".into())
+            .spawn(move || {
+                let mut chunk = vec![0u8; 64 * 1024];
+                loop {
+                    if bg.0.lock().map(|f| f.cancelled).unwrap_or(true) {
+                        return;
+                    }
+                    if Net::is_offline() {
+                        let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                        f.error = Some("offline mode is on".into());
+                        f.done = true;
+                        bg.1.notify_all();
+                        return;
+                    }
+                    match reader.read(&mut chunk) {
+                        Ok(0) => {
+                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                            f.done = true;
+                            if f.len.is_none() {
+                                f.len = Some(f.data.len() as u64);
+                            }
+                            bg.1.notify_all();
+                            return;
+                        }
+                        Ok(n) => {
+                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                            f.data.extend_from_slice(&chunk[..n]);
+                            bg.1.notify_all();
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                            f.error = Some(e.to_string());
+                            f.done = true;
+                            bg.1.notify_all();
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        Ok(HttpSource { shared, pos: 0 })
+    }
+}
+
+impl Drop for HttpSource {
+    fn drop(&mut self) {
+        if let Ok(mut f) = self.shared.0.lock() {
+            f.cancelled = true;
+        }
+    }
+}
+
+impl Read for HttpSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (lock, cv) = &*self.shared;
+        let mut f = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let have = f.data.len() as u64;
+            if self.pos < have {
+                let start = self.pos as usize;
+                let n = buf.len().min(f.data.len() - start);
+                buf[..n].copy_from_slice(&f.data[start..start + n]);
+                self.pos += n as u64;
+                return Ok(n);
+            }
+            if f.done {
+                if let Some(e) = &f.error {
+                    return Err(io::Error::other(e.clone()));
+                }
+                return Ok(0);
+            }
+            f = cv
+                .wait_timeout(f, Duration::from_secs(30))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+}
+
+impl Seek for HttpSource {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let len = self.shared.0.lock().map(|f| f.len).unwrap_or(None);
+        let target = match pos {
+            SeekFrom::Start(p) => p as i64,
+            SeekFrom::Current(d) => self.pos as i64 + d,
+            SeekFrom::End(d) => match len {
+                Some(l) => l as i64 + d,
+                None => return Err(io::Error::other("length unknown")),
+            },
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for HttpSource {
+    fn is_seekable(&self) -> bool {
+        self.shared
+            .0
+            .lock()
+            .map(|f| f.len.is_some())
+            .unwrap_or(false)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.shared.0.lock().map(|f| f.len).unwrap_or(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_refuses_every_request() {
+        Net::set_offline(true);
+        assert!(matches!(
+            Net::get_json("https://example.invalid/"),
+            Err(NetError::Offline)
+        ));
+        assert!(matches!(
+            HttpSource::open("https://example.invalid/"),
+            Err(NetError::Offline)
+        ));
+        Net::set_offline(false);
+    }
+
+    #[test]
+    fn encodes_query_values() {
+        assert_eq!(enc("lo fi & chill"), "lo%20fi%20%26%20chill");
+        assert_eq!(enc("abc-_.~"), "abc-_.~");
+    }
+}

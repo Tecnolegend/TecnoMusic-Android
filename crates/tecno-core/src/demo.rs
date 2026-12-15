@@ -54,16 +54,18 @@ pub fn catalogue(n: usize) -> Vec<Track> {
                 6..=8 => Source::Downloaded,
                 _ => Source::Online,
             };
-            Track {
-                id,
-                title: format!("{} {}", WORDS_A[pick(0, 16)], WORDS_B[pick(4, 16)]),
-                artist: format!("{} {}", FIRST[pick(8, 12)], LAST[pick(12, 12)]),
-                album: format!("{} {}", WORDS_B[pick(16, 16)], WORDS_A[pick(20, 16)]),
-                duration_ms: 120_000 + (pick(24, 240) as u32) * 1000,
-                licence: (source != Source::Local).then(|| LICENCES[pick(32, 3)].to_string()),
-                source,
-                art_hues: (pick(44, 360) as u16, pick(52, 360) as u16),
-            }
+            let mut t = Track::new(
+                format!("demo:{id}"),
+                format!("{} {}", WORDS_A[pick(0, 16)], WORDS_B[pick(4, 16)]),
+                String::new(),
+            );
+            t.artist = format!("{} {}", FIRST[pick(8, 12)], LAST[pick(12, 12)]);
+            t.album = format!("{} {}", WORDS_B[pick(16, 16)], WORDS_A[pick(20, 16)]);
+            t.duration_ms = 120_000 + (pick(24, 240) as u32) * 1000;
+            t.licence = (source != Source::Local).then(|| LICENCES[pick(32, 3)].to_string());
+            t.source = source;
+            t.art_hues = (pick(44, 360) as u16, pick(52, 360) as u16);
+            t
         })
         .collect()
 }

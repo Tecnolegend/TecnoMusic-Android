@@ -7,6 +7,28 @@ publish = false
 description = "TecnoMusic engine: playback, library, providers. Pure Rust, no UI or Android types."
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "vorbis", "ogg", "wav", "pcm", "aac", "isomp4", "adpcm"] }
+cpal = "0.18.2"
+rubato = "5.1.1"
+rtrb = "0.4.1"
+lofty = "0.26.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+audioadapter-buffers = "5.2.0"
+futures-channel = "0.3"
+walkdir = "2.5"
+crossbeam-channel = "0.5.17"
+parking_lot = "0.12"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
