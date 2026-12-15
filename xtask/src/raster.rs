@@ -106,7 +106,8 @@ pub fn save_ico(images: &[RgbaImage], path: &Path) -> Result<()> {
         let icon = ico::IconImage::from_rgba_data(img.width(), img.height(), img.as_raw().clone());
         dir.add_entry(ico::IconDirEntry::encode(&icon)?);
     }
-    let file = std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let file =
+        std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     dir.write(file)?;
     Ok(())
 }

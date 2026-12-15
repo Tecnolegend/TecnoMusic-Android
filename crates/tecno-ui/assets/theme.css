@@ -21,6 +21,8 @@
   --red-500: #E5171F;
   --red-600: #C20F18;
   --red-glow: rgba(255, 40, 55, .35);
+  --logo-red: #F2011F;               /* the supplied logo's red; logo use only */
+  --logo-black: #000000;             /* logo / app-icon background */
   --accent: var(--red-500);          /* user-selectable theme accent */
   --accent-hi: var(--red-400);
 

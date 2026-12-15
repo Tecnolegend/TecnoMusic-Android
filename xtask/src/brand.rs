@@ -1,39 +1,65 @@
 //! Brand kit generator. Every output is derived from `branding/src/*.svg`.
+//!
+//! `glyph-tecno.svg`, `wordmark.svg` and `lockup.svg` are vectorised from the
+//! supplied logo (`branding/source/`) by `tools/trace-logo.py`; the other
+//! glyphs are the hand-written exploration concepts, kept as alternatives.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
+use resvg::tiny_skia::{self, PathSegment};
+use resvg::usvg;
 
-use crate::raster::{
-    Metrics, Renderer, png_data_uri, save_bmp24, save_ico, save_png, write_text,
-};
+use crate::raster::{Metrics, Renderer, png_data_uri, save_bmp24, save_ico, save_png, write_text};
 
-// Crimson Glass brand colours (keep in sync with crates/tecno-ui/assets/theme.css).
+// Brand colours (keep in sync with crates/tecno-ui/assets/theme.css).
+/// The red of the supplied TecnoMusic logo.
+const LOGO_RED: &str = "#F2011F";
 const RED_400: &str = "#FF3B45";
-const RED_500: &str = "#E5171F";
 const RED_600: &str = "#C20F18";
 const BG_0: &str = "#050506";
 const WHITE: &str = "#FFFFFF";
+/// Pure black: the background of the supplied logo and of the app icon.
+const BLACK: &str = "#000000";
 
-/// The production mark. The other concepts are kept in `branding/alternatives/`.
-const PICK: &str = "wave";
+/// The production mark. Everything else goes to `branding/alternatives/`.
+const PICK: &str = "tecno";
 
 /// Android adaptive icons: 108 dp canvas, 66 dp safe circle → radius 0.3056.
 /// We keep the glyph inside 0.29 for a little breathing room.
 const ADAPTIVE_SAFE_RADIUS: f32 = 0.29;
 /// Glyph size inside the squircle (longest side / icon side).
-const ICON_GLYPH: f32 = 0.64;
-/// Small icons (≤ 32 px) get a bigger glyph so the T survives the pixel grid.
+const ICON_GLYPH: f32 = 0.62;
+/// Small icons (≤ 32 px) get a bigger glyph so the mark survives the pixel grid.
 const ICON_GLYPH_SMALL: f32 = 0.74;
+
+/// How a mark sits in its app-icon container.
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    /// Red mark on a near-black squircle with a soft red glow (the supplied logo).
+    RedOnDark,
+    /// White mark on the red-to-black gradient squircle.
+    WhiteOnRed,
+}
 
 struct Concept {
     key: &'static str,
     title: &'static str,
     blurb: &'static str,
+    style: Style,
     src: String,
     metrics: Metrics,
+}
+
+impl Concept {
+    fn mark_color(&self) -> &'static str {
+        match self.style {
+            Style::RedOnDark => LOGO_RED,
+            Style::WhiteOnRed => WHITE,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,38 +69,94 @@ enum Shape {
     Square,
 }
 
+fn root_dir() -> Result<PathBuf> {
+    Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .canonicalize()?)
+}
+
+fn load(r: &Renderer, src_dir: &Path, glyph: &str) -> Result<(String, Metrics)> {
+    let path = src_dir.join(format!("glyph-{glyph}.svg"));
+    let src = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
+    let metrics = Metrics::of(&r.render_square(&glyph_doc(&src, WHITE), 512)?);
+    Ok((src, metrics))
+}
+
 pub fn run() -> Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let root = root.canonicalize()?;
+    let root = root_dir()?;
     let r = Renderer::new(&root.join("assets/fonts"));
     let src_dir = root.join("branding/src");
 
     let mut concepts = Vec::new();
-    for (key, title, blurb) in [
-        ("wave", "T-Wave", "The crossbar is one soft|sound-wave ripple."),
-        ("pulse", "T-Pulse", "A heartbeat trace fused|into the crossbar."),
-        ("orbit", "T-Orbit", "A vinyl-groove ring cuts|the crossbar; dot = needle."),
+    for (key, glyph, title, blurb, style) in [
+        (
+            "tecno",
+            "tecno",
+            "TecnoMusic",
+            "Your logo: play mark with|a T-shaped note. Dark icon.",
+            Style::RedOnDark,
+        ),
+        (
+            "tecno-red",
+            "tecno",
+            "TecnoMusic red",
+            "Same mark, white on the|red gradient icon.",
+            Style::WhiteOnRed,
+        ),
+        (
+            "wave",
+            "wave",
+            "T-Wave",
+            "Exploration: crossbar is one|soft sound-wave ripple.",
+            Style::WhiteOnRed,
+        ),
+        (
+            "pulse",
+            "pulse",
+            "T-Pulse",
+            "Exploration: a heartbeat|trace in the crossbar.",
+            Style::WhiteOnRed,
+        ),
+        (
+            "orbit",
+            "orbit",
+            "T-Orbit",
+            "Exploration: vinyl-groove|ring, dot = needle.",
+            Style::WhiteOnRed,
+        ),
     ] {
-        let path = src_dir.join(format!("glyph-{key}.svg"));
-        let src = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
-        let metrics = Metrics::of(&r.render_square(&glyph_doc(&src, WHITE), 512)?);
-        concepts.push(Concept { key, title, blurb, src, metrics });
+        let (src, metrics) = load(&r, &src_dir, glyph)?;
+        concepts.push(Concept {
+            key,
+            title,
+            blurb,
+            style,
+            src,
+            metrics,
+        });
     }
 
     let out = root.join("branding");
     for c in &concepts {
-        let dir = if c.key == PICK { out.clone() } else { out.join("alternatives").join(c.key) };
+        let dir = if c.key == PICK {
+            out.clone()
+        } else {
+            out.join("alternatives").join(c.key)
+        };
         write_logo_svgs(&r, c, &dir)?;
     }
-    let pick = concepts.iter().find(|c| c.key == PICK).context("PICK not found")?;
+    let pick = concepts
+        .iter()
+        .find(|c| c.key == PICK)
+        .context("PICK not found")?;
 
     write_wordmarks(&r, &src_dir, &out)?;
-    write_lockup(&r, pick, &out)?;
+    write_lockups(&r, &src_dir, &out)?;
     write_android(&r, pick, &out.join("export/android"))?;
     write_windows(&r, pick, &out.join("export/windows"))?;
     write_web(&r, pick, &out.join("export/web"))?;
-    write_app_motion(pick, &out.join("export/app"))?;
-    write_banner(&r, pick, &out)?;
+    write_app_motion(&r, pick, &out.join("export/app"))?;
+    write_banner(&r, &src_dir, &out)?;
     write_sheet(&r, &concepts, &root.join("docs/design/logo-options.png"))?;
     println!("brand kit regenerated in {}", out.display());
     Ok(())
@@ -83,22 +165,39 @@ pub fn run() -> Result<()> {
 /// `cargo xtask preview out.png a.svg b.svg ...`: icon strip for quick design
 /// iteration (not part of the shipped kit).
 pub fn preview(args: &[String]) -> Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize()?;
+    let root = root_dir()?;
     let r = Renderer::new(&root.join("assets/fonts"));
-    let (out, files) = args.split_first().context("usage: preview <out.png> <glyph.svg>...")?;
+    let (out, files) = args
+        .split_first()
+        .context("usage: preview <out.png> <glyph.svg>...")?;
     let mut body = String::new();
     for (i, f) in files.iter().enumerate() {
         let src = std::fs::read_to_string(f)?;
         let metrics = Metrics::of(&r.render_square(&glyph_doc(&src, WHITE), 512)?);
-        let c = Concept { key: "p", title: "", blurb: "", src, metrics };
+        let c = Concept {
+            key: "p",
+            title: "",
+            blurb: "",
+            style: Style::WhiteOnRed,
+            src,
+            metrics,
+        };
         let x = i as f32 * 300.0;
-        let _ = write!(body, r#"<rect x="{x}" width="300" height="420" fill="{BG_0}"/><image x="{}" y="20" width="260" height="260" href="{}"/><image x="{}" y="300" width="96" height="96" style="image-rendering:pixelated" href="{}"/><image x="{}" y="300" width="96" height="96" href="{}"/>"#,
-            x + 20.0, png_data_uri(&icon_png(&r, &c, Shape::Squircle, 520)?)?,
-            x + 30.0, png_data_uri(&icon_png(&r, &c, Shape::Squircle, 16)?)?,
-            x + 170.0, png_data_uri(&r.render_square(&mono_svg(&c, WHITE, 0.8), 192)?)?);
+        let _ = write!(
+            body,
+            r#"<rect x="{x}" width="300" height="420" fill="{BG_0}"/><image x="{}" y="20" width="260" height="260" href="{}"/><image x="{}" y="300" width="96" height="96" style="image-rendering:pixelated" href="{}"/><image x="{}" y="300" width="96" height="96" href="{}"/>"#,
+            x + 20.0,
+            png_data_uri(&icon_png(&r, &c, Shape::Squircle, 520)?)?,
+            x + 30.0,
+            png_data_uri(&icon_png(&r, &c, Shape::Squircle, 16)?)?,
+            x + 170.0,
+            png_data_uri(&r.render_square(&mono_svg(&c, WHITE, 0.8), 192)?)?
+        );
     }
     let w = files.len() as f32 * 300.0;
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} 420" width="{w}" height="420">{body}</svg>"#);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} 420" width="{w}" height="420">{body}</svg>"#
+    );
     save_png(&r.render(&svg, w as u32, 420)?, Path::new(out))
 }
 
@@ -126,6 +225,48 @@ fn shape_path(shape: Shape) -> String {
         Shape::Circle => "M256 0A256 256 0 1 1 256 512A256 256 0 1 1 256 0Z".into(),
         Shape::Square => "M0 0H512V512H0Z".into(),
     }
+}
+
+/// All filled/stroked outlines of `svg` with transforms applied, as path data
+/// in the document's user space (used for Android vectors and CSS motion).
+fn flatten_paths(r: &Renderer, svg: &str) -> Result<Vec<String>> {
+    fn collect(g: &usvg::Group, out: &mut Vec<String>) {
+        for node in g.children() {
+            match node {
+                usvg::Node::Group(g) => collect(g, out),
+                usvg::Node::Path(p) => {
+                    if let Some(data) = p.data().clone().transform(p.abs_transform()) {
+                        out.push(path_data(&data));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tree = r.parse(svg)?;
+    let mut out = Vec::new();
+    collect(tree.root(), &mut out);
+    Ok(out)
+}
+
+fn path_data(p: &tiny_skia::Path) -> String {
+    let mut d = String::new();
+    for seg in p.segments() {
+        let _ = match seg {
+            PathSegment::MoveTo(a) => write!(d, "M{:.2} {:.2}", a.x, a.y),
+            PathSegment::LineTo(a) => write!(d, "L{:.2} {:.2}", a.x, a.y),
+            PathSegment::QuadTo(a, b) => write!(d, "Q{:.2} {:.2} {:.2} {:.2}", a.x, a.y, b.x, b.y),
+            PathSegment::CubicTo(a, b, c) => {
+                write!(
+                    d,
+                    "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+                    a.x, a.y, b.x, b.y, c.x, c.y
+                )
+            }
+            PathSegment::Close => write!(d, "Z"),
+        };
+    }
+    d
 }
 
 // ------------------------------------------------------------ composition ---
@@ -176,11 +317,33 @@ fn strip_comments(s: &str) -> String {
     out.trim().to_string()
 }
 
-/// The brand background (gradient + glow + glass sheen) on the 512 grid,
-/// clipped to `shape`. `id` keeps defs unique when embedded.
-fn background_layer(shape: Shape, id: &str, sheen: bool) -> String {
+/// The icon background on the 512 grid, clipped to `shape`.
+fn background_layer(shape: Shape, style: Style, id: &str, sheen: bool) -> String {
     let d = shape_path(shape);
-    let sheen_layer = if sheen {
+    let (stops, glow) = match style {
+        Style::WhiteOnRed => (
+            format!(
+                r#"<stop offset="0" stop-color="{RED_400}"/><stop offset="0.42" stop-color="{RED_600}"/><stop offset="1" stop-color="{BG_0}"/>"#
+            ),
+            format!(
+                r#"<stop offset="0" stop-color="{RED_400}" stop-opacity="0.55"/><stop offset="1" stop-color="{RED_400}" stop-opacity="0"/>"#
+            ),
+        ),
+        // Flat black, as the supplied logo: no gradient, no background glow.
+        Style::RedOnDark => (
+            format!(
+                r#"<stop offset="0" stop-color="{BLACK}"/><stop offset="1" stop-color="{BLACK}"/>"#
+            ),
+            format!(
+                r#"<stop offset="0" stop-color="{BLACK}" stop-opacity="0"/><stop offset="1" stop-color="{BLACK}" stop-opacity="0"/>"#
+            ),
+        ),
+    };
+    let glow_pos = match style {
+        Style::WhiteOnRed => r#"cx="0.3" cy="0.12" r="0.7""#,
+        Style::RedOnDark => r#"cx="0.5" cy="0.5" r="0.62""#,
+    };
+    let sheen_layer = if sheen && style == Style::WhiteOnRed {
         format!(
             r##"<path d="{d}" fill="url(#{id}-sheen)"/>
   <path d="{d}" fill="none" stroke="url(#{id}-rim)" stroke-width="6"/>"##
@@ -190,22 +353,15 @@ fn background_layer(shape: Shape, id: &str, sheen: bool) -> String {
     };
     format!(
         r##"<defs>
-  <linearGradient id="{id}-bg" x1="0.12" y1="0" x2="0.88" y2="1">
-    <stop offset="0" stop-color="{RED_400}"/>
-    <stop offset="0.42" stop-color="{RED_600}"/>
-    <stop offset="1" stop-color="{BG_0}"/>
-  </linearGradient>
-  <radialGradient id="{id}-glow" cx="0.3" cy="0.12" r="0.7">
-    <stop offset="0" stop-color="{RED_400}" stop-opacity="0.55"/>
-    <stop offset="1" stop-color="{RED_400}" stop-opacity="0"/>
-  </radialGradient>
+  <linearGradient id="{id}-bg" x1="0.12" y1="0" x2="0.88" y2="1">{stops}</linearGradient>
+  <radialGradient id="{id}-glow" {glow_pos}>{glow}</radialGradient>
   <linearGradient id="{id}-sheen" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.20"/>
-    <stop offset="0.22" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+    <stop offset="0.22" stop-color="#FFFFFF" stop-opacity="0.04"/>
     <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
   </linearGradient>
   <linearGradient id="{id}-rim" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.45"/>
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.4"/>
     <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
   </linearGradient>
   <clipPath id="{id}-clip"><path d="{d}"/></clipPath>
@@ -218,10 +374,15 @@ fn background_layer(shape: Shape, id: &str, sheen: bool) -> String {
     )
 }
 
-fn shadow_filter(id: &str) -> String {
+/// The one depth effect: a soft shadow under white marks, a red glow under red ones.
+fn depth_filter(style: Style, id: &str) -> String {
+    let (dy, sd, color, op) = match style {
+        Style::WhiteOnRed => (10, 14, "#2A0004", 0.55),
+        Style::RedOnDark => (0, 16, LOGO_RED, 0.35),
+    };
     format!(
-        r##"<defs><filter id="{id}-shadow" x="-30%" y="-30%" width="160%" height="160%">
-  <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#2A0004" flood-opacity="0.55"/>
+        r##"<defs><filter id="{id}-depth" x="-30%" y="-30%" width="160%" height="160%">
+  <feDropShadow dx="0" dy="{dy}" stdDeviation="{sd}" flood-color="{color}" flood-opacity="{op}"/>
 </filter></defs>"##
     )
 }
@@ -229,14 +390,17 @@ fn shadow_filter(id: &str) -> String {
 /// The full app icon on a 512 grid.
 fn icon_svg(c: &Concept, shape: Shape, small: bool) -> String {
     let fill = if small { ICON_GLYPH_SMALL } else { ICON_GLYPH };
-    let bg = background_layer(shape, "i", !small);
-    let glyph = glyph_nested(c, WHITE, fill, 256.0, 256.0, "g");
-    let shadow = if small { String::new() } else { shadow_filter("i") };
-    let filter = if small { "" } else { " filter=\"url(#i-shadow)\"" };
+    let bg = background_layer(shape, c.style, "i", !small);
+    let glyph = glyph_nested(c, c.mark_color(), fill, 256.0, 256.0, "g");
+    let (depth, filter) = if small {
+        (String::new(), "")
+    } else {
+        (depth_filter(c.style, "i"), " filter=\"url(#i-depth)\"")
+    };
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
 {bg}
-{shadow}
+{depth}
 <g{filter}>{glyph}</g>
 </svg>"#
     )
@@ -259,107 +423,143 @@ fn safe_zone_svg(c: &Concept, color: &str, radius: f32) -> String {
     )
 }
 
-fn background_svg() -> String {
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">{}</svg>"#,
-        background_layer(Shape::Square, "b", true)
-    )
-}
-
 fn icon_png(r: &Renderer, c: &Concept, shape: Shape, px: u32) -> Result<RgbaImage> {
     r.render_square(&icon_svg(c, shape, px <= 32), px)
+}
+
+/// Nests a standalone 512 document at (x, y) with size `size`.
+fn place(svg: &str, x: f32, y: f32, size: f32) -> String {
+    svg.replacen(
+        "width=\"512\" height=\"512\"",
+        &format!("x=\"{x:.2}\" y=\"{y:.2}\" width=\"{size:.2}\" height=\"{size:.2}\""),
+        1,
+    )
 }
 
 // ---------------------------------------------------------------- outputs ---
 
 fn write_logo_svgs(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
-    write_text(&dir.join("logo-symbol.svg"), &icon_svg(c, Shape::Squircle, false))?;
+    write_text(
+        &dir.join("logo-symbol.svg"),
+        &icon_svg(c, Shape::Squircle, false),
+    )?;
     write_text(&dir.join("logo-mono-white.svg"), &mono_svg(c, WHITE, 0.8))?;
     write_text(&dir.join("logo-mono-black.svg"), &mono_svg(c, BG_0, 0.8))?;
-    save_png(&icon_png(r, c, Shape::Squircle, 512)?, &dir.join("logo-symbol-512.png"))?;
-    Ok(())
+    if c.style == Style::RedOnDark {
+        write_text(&dir.join("logo-mark-red.svg"), &mono_svg(c, LOGO_RED, 0.8))?;
+    }
+    save_png(
+        &icon_png(r, c, Shape::Squircle, 512)?,
+        &dir.join("logo-symbol-512.png"),
+    )
 }
 
-fn wordmark_source(src_dir: &Path, tecno: &str, music: &str) -> Result<String> {
-    let src = std::fs::read_to_string(src_dir.join("wordmark.svg"))?;
-    Ok(strip_comments(&src).replace("#TECNO", tecno).replace("#MUSIC", music))
+fn fill_placeholders(src: &str, pairs: &[(&str, &str)]) -> String {
+    let mut s = strip_comments(src);
+    for (k, v) in pairs {
+        s = s.replace(k, v);
+    }
+    s
 }
 
-/// Outlined wordmark with a tight viewBox; returns (svg, width, height).
-fn outlined_wordmark(r: &Renderer, src: &str) -> Result<(String, f32, f32)> {
+/// Normalised (usvg-written) SVG with a tight viewBox; returns (svg, w, h).
+fn tight(r: &Renderer, src: &str) -> Result<(String, f32, f32)> {
     let tree = r.parse(src)?;
-    let bbox = tree.root().abs_bounding_box().context("empty wordmark")?;
-    let outlined = r.outline(src)?;
-    let open_end = outlined.find('>').context("svg tag")? + 1;
+    let bbox = tree.root().abs_bounding_box().context("empty drawing")?;
+    let written = r.outline(src)?;
+    let open_end = written.find('>').context("svg tag")? + 1;
     let (x, y, w, h) = (bbox.x(), bbox.y(), bbox.width(), bbox.height());
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:.2} {y:.2} {w:.2} {h:.2}" width="{w:.0}" height="{h:.0}">{}"#,
-        &outlined[open_end..]
+        &written[open_end..]
     );
     Ok((svg, w, h))
 }
 
 fn write_wordmarks(r: &Renderer, src_dir: &Path, out: &Path) -> Result<()> {
+    let src = std::fs::read_to_string(src_dir.join("wordmark.svg"))?;
     for (name, tecno, music) in [
-        ("logo-wordmark.svg", WHITE, RED_500),
-        ("logo-wordmark-light.svg", BG_0, RED_600),
+        ("logo-wordmark.svg", WHITE, LOGO_RED),
+        ("logo-wordmark-light.svg", BG_0, LOGO_RED),
         ("logo-wordmark-mono-white.svg", WHITE, WHITE),
         ("logo-wordmark-mono-black.svg", BG_0, BG_0),
     ] {
-        let (svg, _, _) = outlined_wordmark(r, &wordmark_source(src_dir, tecno, music)?)?;
+        let (svg, _, _) = tight(
+            r,
+            &fill_placeholders(&src, &[("#TECNO", tecno), ("#MUSIC", music)]),
+        )?;
         write_text(&out.join(name), &svg)?;
     }
     Ok(())
 }
 
-/// Symbol + wordmark side by side (outlined, font-independent).
-fn lockup_svg(r: &Renderer, c: &Concept, src_dir: &Path, tecno: &str) -> Result<String> {
-    let (wm, w, h) = outlined_wordmark(r, &wordmark_source(src_dir, tecno, RED_500)?)?;
-    let icon = icon_svg(c, Shape::Squircle, false);
-    let icon_h = 240.0;
-    let wm_h = 116.0;
-    let wm_w = w * wm_h / h;
-    let gap = 56.0;
-    let total_w = icon_h + gap + wm_w;
-    let wm_inner = wm.replacen("<svg ", &format!("<svg x=\"{:.2}\" y=\"{:.2}\" ", icon_h + gap, (icon_h - wm_h) / 2.0), 1);
-    let wm_inner = wm_inner
-        .replacen(&format!("width=\"{w:.0}\" height=\"{h:.0}\""), &format!("width=\"{wm_w:.2}\" height=\"{wm_h:.2}\""), 1);
-    let icon_inner = icon.replacen("width=\"512\" height=\"512\"", &format!("width=\"{icon_h}\" height=\"{icon_h}\""), 1);
-    Ok(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w:.2} {icon_h}" width="{total_w:.0}" height="{icon_h:.0}">{icon_inner}{wm_inner}</svg>"#
-    ))
+fn lockup(
+    r: &Renderer,
+    src_dir: &Path,
+    symbol: &str,
+    tecno: &str,
+    music: &str,
+) -> Result<(String, f32, f32)> {
+    let src = std::fs::read_to_string(src_dir.join("lockup.svg"))?;
+    tight(
+        r,
+        &fill_placeholders(
+            &src,
+            &[("#SYMBOL", symbol), ("#TECNO", tecno), ("#MUSIC", music)],
+        ),
+    )
 }
 
-fn write_lockup(r: &Renderer, c: &Concept, out: &Path) -> Result<()> {
-    let src_dir = out.join("src");
-    let dark = lockup_svg(r, c, &src_dir, WHITE)?;
-    write_text(&out.join("logo-lockup.svg"), &dark)?;
-    write_text(&out.join("logo-lockup-light.svg"), &lockup_svg(r, c, &src_dir, BG_0)?)?;
-    let tree = r.parse(&dark)?;
-    let (w, h) = (tree.size().width(), tree.size().height());
-    let img = r.render(&dark, (w * 2.0) as u32, (h * 2.0) as u32)?;
-    save_png(&img, &out.join("logo-lockup.png"))
+fn write_lockups(r: &Renderer, src_dir: &Path, out: &Path) -> Result<()> {
+    for (name, symbol, tecno, music) in [
+        ("logo-lockup", LOGO_RED, WHITE, LOGO_RED),
+        ("logo-lockup-light", LOGO_RED, BG_0, LOGO_RED),
+        ("logo-lockup-mono-white", WHITE, WHITE, WHITE),
+        ("logo-lockup-mono-black", BG_0, BG_0, BG_0),
+    ] {
+        let (svg, w, h) = lockup(r, src_dir, symbol, tecno, music)?;
+        write_text(&out.join(format!("{name}.svg")), &svg)?;
+        if name == "logo-lockup" {
+            let scale = 1600.0 / w;
+            save_png(
+                &r.render(&svg, 1600, (h * scale) as u32)?,
+                &out.join("logo-lockup.png"),
+            )?;
+        }
+    }
+    Ok(())
 }
 
-const DENSITIES: [(&str, f32); 5] =
-    [("mdpi", 1.0), ("hdpi", 1.5), ("xhdpi", 2.0), ("xxhdpi", 3.0), ("xxxhdpi", 4.0)];
+const DENSITIES: [(&str, f32); 5] = [
+    ("mdpi", 1.0),
+    ("hdpi", 1.5),
+    ("xhdpi", 2.0),
+    ("xxhdpi", 3.0),
+    ("xxxhdpi", 4.0),
+];
 
 fn write_android(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
     let res = dir.join("res");
-    let fg = safe_zone_svg(c, WHITE, ADAPTIVE_SAFE_RADIUS);
-    let mono = fg.clone();
-    let bg = background_svg();
-    // Shadowed foreground: the soft depth effect, kept inside the safe zone.
-    let fg_shadow = fg.replacen(
-        "<svg x=",
-        &format!("{}<g filter=\"url(#f-shadow)\"><svg x=", shadow_filter("f")),
-        1,
-    )
-    .replacen("</svg></svg>", "</svg></g></svg>", 1);
+    let fg_plain = safe_zone_svg(c, c.mark_color(), ADAPTIVE_SAFE_RADIUS);
+    let mono = safe_zone_svg(c, WHITE, ADAPTIVE_SAFE_RADIUS);
+    let bg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">{}</svg>"#,
+        background_layer(Shape::Square, c.style, "b", true)
+    );
+    // Foreground with the depth effect, kept inside the safe zone.
+    let fg = fg_plain
+        .replacen(
+            "<svg x=",
+            &format!(
+                "{}<g filter=\"url(#f-depth)\"><svg x=",
+                depth_filter(c.style, "f")
+            ),
+            1,
+        )
+        .replacen("</svg></svg>", "</svg></g></svg>", 1);
 
     // Safe-zone check: nothing visible outside the 66 dp circle.
-    let check = r.render_square(&fg, 1080)?;
-    let m = Metrics::of(&check);
+    let m = Metrics::of(&r.render_square(&mono, 1080)?);
     let limit = 1080.0 * 33.0 / 108.0;
     ensure!(
         m.radius <= limit,
@@ -370,17 +570,33 @@ fn write_android(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
     for (name, scale) in DENSITIES {
         let mip = res.join(format!("mipmap-{name}"));
         let px = (108.0 * scale) as u32;
-        save_png(&r.render_square(&fg_shadow, px)?, &mip.join("ic_launcher_foreground.png"))?;
-        save_png(&r.render_square(&bg, px)?, &mip.join("ic_launcher_background.png"))?;
-        save_png(&r.render_square(&mono, px)?, &mip.join("ic_launcher_monochrome.png"))?;
+        save_png(
+            &r.render_square(&fg, px)?,
+            &mip.join("ic_launcher_foreground.png"),
+        )?;
+        save_png(
+            &r.render_square(&bg, px)?,
+            &mip.join("ic_launcher_background.png"),
+        )?;
+        save_png(
+            &r.render_square(&mono, px)?,
+            &mip.join("ic_launcher_monochrome.png"),
+        )?;
         let legacy = (48.0 * scale) as u32;
-        save_png(&icon_png(r, c, Shape::Squircle, legacy)?, &mip.join("ic_launcher.png"))?;
-        save_png(&icon_png(r, c, Shape::Circle, legacy)?, &mip.join("ic_launcher_round.png"))?;
+        save_png(
+            &icon_png(r, c, Shape::Squircle, legacy)?,
+            &mip.join("ic_launcher.png"),
+        )?;
+        save_png(
+            &icon_png(r, c, Shape::Circle, legacy)?,
+            &mip.join("ic_launcher_round.png"),
+        )?;
         // Notification small icon: flat white, 24 dp with 2 dp padding.
         let notif = (24.0 * scale) as u32;
         save_png(
             &r.render_square(&mono_svg(c, WHITE, 20.0 / 24.0), notif)?,
-            &res.join(format!("drawable-{name}")).join("ic_stat_tecnomusic.png"),
+            &res.join(format!("drawable-{name}"))
+                .join("ic_stat_tecnomusic.png"),
         )?;
     }
     let adaptive = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -392,87 +608,31 @@ fn write_android(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
 </adaptive-icon>
 "#;
     write_text(&res.join("mipmap-anydpi-v26/ic_launcher.xml"), adaptive)?;
-    write_text(&res.join("mipmap-anydpi-v26/ic_launcher_round.xml"), adaptive)?;
-    write_text(&res.join("drawable/splash_animated.xml"), &android_splash_avd(c))?;
-    write_text(&res.join("values/ic_launcher_colors.xml"), &format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generated by `cargo xtask brand`. Do not edit. -->\n<resources>\n    <color name=\"tecno_splash_background\">{BG_0}</color>\n    <color name=\"tecno_red\">{RED_500}</color>\n</resources>\n"
-    ))?;
+    write_text(
+        &res.join("mipmap-anydpi-v26/ic_launcher_round.xml"),
+        adaptive,
+    )?;
+    write_text(
+        &res.join("drawable/splash_animated.xml"),
+        &android_splash_avd(r, c)?,
+    )?;
+    write_text(
+        &res.join("values/brand_colors.xml"),
+        &format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generated by `cargo xtask brand`. Do not edit. -->\n<resources>\n    <color name=\"tecno_splash_background\">{BLACK}</color>\n    <color name=\"tecno_red\">{LOGO_RED}</color>\n</resources>\n"
+        ),
+    )?;
 
     // Google Play: 512×512 full-bleed square; Play applies its own mask.
     let store = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">{}{}<g filter="url(#p-shadow)">{}</g></svg>"#,
-        background_layer(Shape::Square, "p", true),
-        shadow_filter("p"),
-        glyph_nested(c, WHITE, ICON_GLYPH, 256.0, 256.0, "pg")
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">{}{}<g filter="url(#p-depth)">{}</g></svg>"#,
+        background_layer(Shape::Square, c.style, "p", true),
+        depth_filter(c.style, "p"),
+        glyph_nested(c, c.mark_color(), ICON_GLYPH, 256.0, 256.0, "pg")
     );
-    save_png(&r.render_square(&store, 512)?, &dir.join("playstore-512.png"))
-}
-
-/// Android 12+ splash: the T draws in (trimPathEnd), then pulses once.
-fn android_splash_avd(c: &Concept) -> String {
-    // The splash icon is 240 dp with content kept inside a 160 dp circle.
-    let s = (0.30 * 512.0) / c.metrics.radius;
-    let (tx, ty) = (256.0 - c.metrics.cx(), 256.0 - c.metrics.cy());
-    let paths: String = extract_paths(&c.src)
-        .iter()
-        .map(|p| {
-            format!(
-                r##"            <path android:name="{}" android:pathData="{}" android:strokeColor="#FFFFFF" android:strokeWidth="{}" android:strokeLineCap="round" android:strokeLineJoin="round" android:trimPathEnd="0" />
-"##,
-                p.id, p.d, p.width
-            )
-        })
-        .collect();
-    let targets: String = extract_paths(&c.src)
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            format!(
-                r#"    <target android:name="{}">
-        <aapt:attr name="android:animation">
-            <objectAnimator android:propertyName="trimPathEnd" android:valueFrom="0" android:valueTo="1"
-                android:startOffset="{}" android:duration="420" android:interpolator="@android:interpolator/fast_out_slow_in" />
-        </aapt:attr>
-    </target>
-"#,
-                p.id,
-                i * 140
-            )
-        })
-        .collect();
-    format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<!-- Generated by `cargo xtask brand` from branding/src/glyph-{key}.svg. Do not edit. -->
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt">
-    <aapt:attr name="android:drawable">
-        <vector android:width="240dp" android:height="240dp"
-            android:viewportWidth="512" android:viewportHeight="512">
-            <group android:name="pulse" android:pivotX="256" android:pivotY="256">
-            <group android:pivotX="256" android:pivotY="256" android:scaleX="{s:.4}" android:scaleY="{s:.4}">
-            <group android:translateX="{tx:.2}" android:translateY="{ty:.2}">
-{paths}            </group>
-            </group>
-            </group>
-        </vector>
-    </aapt:attr>
-{targets}    <target android:name="pulse">
-        <aapt:attr name="android:animation">
-            <set android:ordering="sequentially" android:startOffset="640">
-                <set>
-                    <objectAnimator android:propertyName="scaleX" android:valueFrom="1" android:valueTo="1.08" android:duration="160" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                    <objectAnimator android:propertyName="scaleY" android:valueFrom="1" android:valueTo="1.08" android:duration="160" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                </set>
-                <set>
-                    <objectAnimator android:propertyName="scaleX" android:valueFrom="1.08" android:valueTo="1" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                    <objectAnimator android:propertyName="scaleY" android:valueFrom="1.08" android:valueTo="1" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
-                </set>
-            </set>
-        </aapt:attr>
-    </target>
-</animated-vector>
-"#,
-        key = c.key
+    save_png(
+        &r.render_square(&store, 512)?,
+        &dir.join("playstore-512.png"),
     )
 }
 
@@ -483,7 +643,7 @@ struct StrokePath {
 }
 
 /// Pulls `<path id=.. d=.. stroke-width=..>` elements out of a stroke glyph.
-fn extract_paths(src: &str) -> Vec<StrokePath> {
+fn stroke_paths(src: &str) -> Vec<StrokePath> {
     fn attr(tag: &str, name: &str) -> Option<String> {
         let key = format!(" {name}=\"");
         let start = tag.find(&key)? + key.len();
@@ -495,149 +655,253 @@ fn extract_paths(src: &str) -> Vec<StrokePath> {
         .skip(1)
         .filter_map(|rest| {
             let tag = &rest[..rest.find('>')?];
-            Some(StrokePath { id: attr(tag, "id")?, d: attr(tag, "d")?, width: attr(tag, "stroke-width")? })
+            Some(StrokePath {
+                id: attr(tag, "id")?,
+                d: attr(tag, "d")?,
+                width: attr(tag, "stroke-width")?,
+            })
         })
         .collect()
 }
 
+const AVD_PULSE: &str = r#"    <target android:name="pulse">
+        <aapt:attr name="android:animation">
+            <set android:ordering="sequentially" android:startOffset="600">
+                <set>
+                    <objectAnimator android:propertyName="scaleX" android:valueFrom="1" android:valueTo="1.08" android:duration="160" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                    <objectAnimator android:propertyName="scaleY" android:valueFrom="1" android:valueTo="1.08" android:duration="160" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                </set>
+                <set>
+                    <objectAnimator android:propertyName="scaleX" android:valueFrom="1.08" android:valueTo="1" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                    <objectAnimator android:propertyName="scaleY" android:valueFrom="1.08" android:valueTo="1" android:duration="260" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                </set>
+            </set>
+        </aapt:attr>
+    </target>
+"#;
+
+/// Android 12+ splash icon (240 dp, content inside the 160 dp circle): the
+/// mark is revealed left to right (filled marks) or draws in (stroke marks),
+/// then pulses once.
+fn android_splash_avd(r: &Renderer, c: &Concept) -> Result<String> {
+    let strokes = stroke_paths(&c.src);
+    let (body, targets) = if strokes.is_empty() {
+        let doc = safe_zone_svg(c, c.mark_color(), 0.30);
+        let paths: String = flatten_paths(r, &doc)?
+            .iter()
+            .map(|d| {
+                format!(
+                    "            <path android:fillColor=\"{}\" android:pathData=\"{d}\" />\n",
+                    c.mark_color()
+                )
+            })
+            .collect();
+        let body = format!(
+            "            <clip-path android:name=\"reveal\" android:pathData=\"M0 0 H0 V512 H0 Z\" />\n{paths}"
+        );
+        let targets = r#"    <target android:name="reveal">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="pathData" android:valueType="pathType"
+                android:valueFrom="M0 0 H0 V512 H0 Z" android:valueTo="M0 0 H512 V512 H0 Z"
+                android:duration="520" android:interpolator="@android:interpolator/fast_out_slow_in" />
+        </aapt:attr>
+    </target>
+"#
+        .to_string();
+        (body, targets)
+    } else {
+        let s = (0.30 * 512.0) / c.metrics.radius;
+        let (tx, ty) = (256.0 - c.metrics.cx(), 256.0 - c.metrics.cy());
+        let paths: String = strokes
+            .iter()
+            .map(|p| format!(
+                "                <path android:name=\"{}\" android:pathData=\"{}\" android:strokeColor=\"{}\" android:strokeWidth=\"{}\" android:strokeLineCap=\"round\" android:strokeLineJoin=\"round\" android:trimPathEnd=\"0\" />\n",
+                p.id, p.d, c.mark_color(), p.width
+            ))
+            .collect();
+        let body = format!(
+            "            <group android:pivotX=\"256\" android:pivotY=\"256\" android:scaleX=\"{s:.4}\" android:scaleY=\"{s:.4}\">\n            <group android:translateX=\"{tx:.2}\" android:translateY=\"{ty:.2}\">\n{paths}            </group>\n            </group>\n"
+        );
+        let targets = strokes
+            .iter()
+            .enumerate()
+            .map(|(i, p)| format!(
+                "    <target android:name=\"{}\">\n        <aapt:attr name=\"android:animation\">\n            <objectAnimator android:propertyName=\"trimPathEnd\" android:valueFrom=\"0\" android:valueTo=\"1\" android:startOffset=\"{}\" android:duration=\"420\" android:interpolator=\"@android:interpolator/fast_out_slow_in\" />\n        </aapt:attr>\n    </target>\n",
+                p.id, i * 140
+            ))
+            .collect();
+        (body, targets)
+    };
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated by `cargo xtask brand`. Do not edit. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector android:width="240dp" android:height="240dp"
+            android:viewportWidth="512" android:viewportHeight="512">
+            <group android:name="pulse" android:pivotX="256" android:pivotY="256">
+{body}            </group>
+        </vector>
+    </aapt:attr>
+{targets}{AVD_PULSE}</animated-vector>
+"#
+    ))
+}
+
 fn write_windows(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
-    let sizes = [16, 24, 32, 48, 64, 128, 256];
-    let imgs: Vec<_> = sizes.iter().map(|&s| icon_png(r, c, Shape::Squircle, s)).collect::<Result<_>>()?;
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256];
+    let imgs: Vec<_> = sizes
+        .iter()
+        .map(|&s| icon_png(r, c, Shape::Squircle, s))
+        .collect::<Result<_>>()?;
     save_ico(&imgs, &dir.join("tecnomusic.ico"))?;
-    let tray: Vec<_> = [16, 20, 24, 32, 48].iter().map(|&s| icon_png(r, c, Shape::Squircle, s)).collect::<Result<_>>()?;
+    for (img, s) in imgs.iter().zip(sizes) {
+        save_png(img, &dir.join(format!("png/icon-{s}.png")))?;
+    }
+    let tray: Vec<_> = [16, 20, 24, 32, 48]
+        .iter()
+        .map(|&s| icon_png(r, c, Shape::Squircle, s))
+        .collect::<Result<_>>()?;
     save_ico(&tray, &dir.join("tray.ico"))?;
     for (name, color) in [("tray-mono-white", WHITE), ("tray-mono-black", BG_0)] {
-        let imgs: Vec<_> = [16, 20, 24, 32].iter().map(|&s| r.render_square(&mono_svg(c, color, 0.94), s)).collect::<Result<_>>()?;
+        let imgs: Vec<_> = [16, 20, 24, 32]
+            .iter()
+            .map(|&s| r.render_square(&mono_svg(c, color, 0.94), s))
+            .collect::<Result<_>>()?;
         save_ico(&imgs, &dir.join(format!("{name}.ico")))?;
     }
-    for s in sizes {
-        save_png(&imgs[sizes.iter().position(|&x| x == s).unwrap_or(0)], &dir.join(format!("png/icon-{s}.png")))?;
-    }
-    // Installer art (NSIS / Inno Setup): sidebar 164×314, header 150×57, + 2× PNGs.
+    // Installer art (NSIS / Inno Setup): sidebar 164×314, header 150×57, small 55×58.
     let sidebar = installer_svg(c, 164.0, 314.0, true);
     let header = installer_svg(c, 150.0, 57.0, false);
-    save_bmp24(&r.render(&sidebar, 164, 314)?, &dir.join("installer-sidebar.bmp"))?;
-    save_bmp24(&r.render(&header, 150, 57)?, &dir.join("installer-header.bmp"))?;
-    save_png(&r.render(&sidebar, 328, 628)?, &dir.join("installer-sidebar@2x.png"))?;
-    save_png(&r.render(&header, 300, 114)?, &dir.join("installer-header@2x.png"))?;
-    // Inno Setup small wizard image (55×58).
-    save_bmp24(&r.render(&installer_svg(c, 55.0, 58.0, false), 55, 58)?, &dir.join("installer-small.bmp"))?;
-    Ok(())
+    save_bmp24(
+        &r.render(&sidebar, 164, 314)?,
+        &dir.join("installer-sidebar.bmp"),
+    )?;
+    save_bmp24(
+        &r.render(&header, 150, 57)?,
+        &dir.join("installer-header.bmp"),
+    )?;
+    save_png(
+        &r.render(&sidebar, 328, 628)?,
+        &dir.join("installer-sidebar@2x.png"),
+    )?;
+    save_png(
+        &r.render(&header, 300, 114)?,
+        &dir.join("installer-header@2x.png"),
+    )?;
+    save_bmp24(
+        &r.render(&installer_svg(c, 55.0, 58.0, false), 55, 58)?,
+        &dir.join("installer-small.bmp"),
+    )
 }
 
 fn installer_svg(c: &Concept, w: f32, h: f32, tall: bool) -> String {
-    let icon_size = if tall { w * 0.62 } else { h * 0.78 };
-    let (ix, iy) = if tall { ((w - icon_size) / 2.0, h * 0.18) } else { (w - icon_size - h * 0.11, (h - icon_size) / 2.0) };
-    let icon = icon_svg(c, Shape::Squircle, icon_size <= 48.0)
-        .replacen("width=\"512\" height=\"512\"", &format!("x=\"{ix:.2}\" y=\"{iy:.2}\" width=\"{icon_size:.2}\" height=\"{icon_size:.2}\""), 1);
+    let size = if tall { w * 0.62 } else { h * 0.78 };
+    let (ix, iy) = if tall {
+        ((w - size) / 2.0, h * 0.18)
+    } else {
+        (w - size - h * 0.11, (h - size) / 2.0)
+    };
+    let icon = place(&icon_svg(c, Shape::Squircle, size <= 48.0), ix, iy, size);
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">
-<defs><radialGradient id="ins" cx="0.5" cy="0.15" r="0.9">
-<stop offset="0" stop-color="{RED_600}" stop-opacity="0.85"/><stop offset="1" stop-color="{BG_0}" stop-opacity="1"/></radialGradient></defs>
-<rect width="{w}" height="{h}" fill="{BG_0}"/><rect width="{w}" height="{h}" fill="url(#ins)"/>{icon}</svg>"##
+<rect width="{w}" height="{h}" fill="{BLACK}"/>{icon}</svg>"##
     )
 }
 
 fn write_web(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
-    let imgs: Vec<_> = [16, 32, 48].iter().map(|&s| icon_png(r, c, Shape::Squircle, s)).collect::<Result<_>>()?;
+    let imgs: Vec<_> = [16, 32, 48]
+        .iter()
+        .map(|&s| icon_png(r, c, Shape::Squircle, s))
+        .collect::<Result<_>>()?;
     save_ico(&imgs, &dir.join("favicon.ico"))?;
-    write_text(&dir.join("favicon.svg"), &icon_svg(c, Shape::Squircle, true))?;
-    for s in [180, 192, 512] {
-        let name = if s == 180 { "apple-touch-icon.png".to_string() } else { format!("icon-{s}.png") };
-        save_png(&icon_png(r, c, if s == 180 { Shape::Square } else { Shape::Squircle }, s)?, &dir.join(name))?;
+    write_text(
+        &dir.join("favicon.svg"),
+        &icon_svg(c, Shape::Squircle, true),
+    )?;
+    save_png(
+        &icon_png(r, c, Shape::Square, 180)?,
+        &dir.join("apple-touch-icon.png"),
+    )?;
+    for s in [192, 512] {
+        save_png(
+            &icon_png(r, c, Shape::Squircle, s)?,
+            &dir.join(format!("icon-{s}.png")),
+        )?;
     }
     Ok(())
 }
 
 /// In-app splash (CSS-animated SVG) and the Dynamic Island loader.
-fn write_app_motion(c: &Concept, dir: &Path) -> Result<()> {
-    let s = 0.6 * 512.0 / c.metrics.width().max(c.metrics.height());
-    let (tx, ty) = (256.0 - c.metrics.cx() * s, 256.0 - c.metrics.cy() * s);
-    let paths = extract_paths(&c.src);
-    let strokes: String = paths
+fn write_app_motion(r: &Renderer, c: &Concept, dir: &Path) -> Result<()> {
+    let color = c.mark_color();
+    let doc = safe_zone_svg(c, color, 0.34);
+    let fills: String = flatten_paths(r, &doc)?
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            format!(
-                "<path class=\"draw d{i}\" d=\"{}\" stroke-width=\"{}\" pathLength=\"1\"/>",
-                p.d, p.width
-            )
-        })
+        .map(|d| format!("<path d=\"{d}\"/>"))
         .collect();
     let splash = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="TecnoMusic">
-<!-- Generated by `cargo xtask brand`. The T draws in, then the wave pulses once. -->
+<!-- Generated by `cargo xtask brand`. The mark sweeps in, then pulses once. -->
 <style>
-.draw{{fill:none;stroke:#FFFFFF;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1;stroke-dashoffset:1;animation:tm-draw .42s cubic-bezier(.2,0,0,1) forwards}}
-.d1{{animation-delay:.14s}}
-.mark{{transform-origin:256px 256px;animation:tm-pulse .42s cubic-bezier(.3,1.6,.5,1) .64s 1 both}}
-.glow{{opacity:0;animation:tm-glow .9s ease-out .6s 1 both}}
-@keyframes tm-draw{{to{{stroke-dashoffset:0}}}}
+.sweep{{transform-box:view-box;transform-origin:0 0;transform:scaleX(0);animation:tm-sweep .52s cubic-bezier(.2,0,0,1) forwards}}
+.mark{{transform-box:view-box;transform-origin:256px 256px;animation:tm-pulse .42s cubic-bezier(.3,1.6,.5,1) .6s 1 both}}
+.glow{{opacity:0;animation:tm-glow .9s ease-out .55s 1 both}}
+@keyframes tm-sweep{{to{{transform:scaleX(1)}}}}
 @keyframes tm-pulse{{0%{{transform:scale(1)}}40%{{transform:scale(1.08)}}100%{{transform:scale(1)}}}}
 @keyframes tm-glow{{0%{{opacity:0}}35%{{opacity:.9}}100%{{opacity:0}}}}
-@media (prefers-reduced-motion:reduce){{.draw{{animation:none;stroke-dashoffset:0}}.mark,.glow{{animation:none}}}}
+@media (prefers-reduced-motion:reduce){{.sweep{{animation:none;transform:none}}.mark,.glow{{animation:none}}}}
 </style>
-<defs><radialGradient id="sg"><stop offset="0" stop-color="{RED_400}" stop-opacity=".55"/><stop offset="1" stop-color="{RED_400}" stop-opacity="0"/></radialGradient></defs>
-<circle class="glow" cx="256" cy="256" r="220" fill="url(#sg)"/>
-<g class="mark"><g transform="translate({tx:.2} {ty:.2}) scale({s:.4})">{strokes}</g></g>
+<defs>
+<radialGradient id="sg"><stop offset="0" stop-color="{LOGO_RED}" stop-opacity=".5"/><stop offset="1" stop-color="{LOGO_RED}" stop-opacity="0"/></radialGradient>
+<clipPath id="rv"><rect class="sweep" width="512" height="512"/></clipPath>
+</defs>
+<circle class="glow" cx="256" cy="256" r="230" fill="url(#sg)"/>
+<g class="mark" fill="{color}" clip-path="url(#rv)">{fills}</g>
 </svg>
 "##
     );
     write_text(&dir.join("splash.svg"), &splash)?;
 
-    // Island loader: the crossbar wave runs a light pulse along itself, looping.
-    let bar = paths.iter().find(|p| p.id == "bar").unwrap_or(&paths[0]);
+    // Island loader: the mark sits dim while a red band sweeps across it.
     let loader = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="48" height="48" role="img" aria-label="Loading">
 <!-- Generated by `cargo xtask brand`. Dynamic Island loader. -->
 <style>
-.base{{fill:none;stroke:#FFFFFF;stroke-opacity:.22;stroke-linecap:round;stroke-linejoin:round}}
-.run{{fill:none;stroke:{RED_400};stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:.28 .72;animation:tm-run 1.1s linear infinite}}
-@keyframes tm-run{{from{{stroke-dashoffset:1}}to{{stroke-dashoffset:0}}}}
-@media (prefers-reduced-motion:reduce){{.run{{animation-duration:3s}}}}
+.band{{transform-box:view-box;animation:tm-band 1.1s cubic-bezier(.4,0,.2,1) infinite}}
+@keyframes tm-band{{from{{transform:translateX(-260px)}}to{{transform:translateX(512px)}}}}
+@media (prefers-reduced-motion:reduce){{.band{{animation-duration:3s}}}}
 </style>
-<g transform="translate({tx:.2} {ty:.2}) scale({s:.4})">
-<path class="base" d="{d}" stroke-width="{w}" pathLength="1"/>
-<path class="run" d="{d}" stroke-width="{w}" pathLength="1"/>
-</g>
+<defs><clipPath id="lb"><rect class="band" x="0" y="0" width="220" height="512"/></clipPath></defs>
+<g fill="#FFFFFF" fill-opacity=".22">{fills}</g>
+<g fill="{LOGO_RED}" clip-path="url(#lb)">{fills}</g>
 </svg>
-"##,
-        d = bar.d,
-        w = bar.width
+"##
     );
     write_text(&dir.join("island-loader.svg"), &loader)
 }
 
-fn write_banner(r: &Renderer, c: &Concept, out: &Path) -> Result<()> {
-    let (wm, w, h) = outlined_wordmark(r, &wordmark_source(&out.join("src"), WHITE, RED_500)?)?;
-    for (name, bw, bh) in [("export/readme-banner.png", 1600.0, 480.0), ("export/web/og-image.png", 1200.0, 630.0)] {
-        let icon_h: f32 = bh * 0.42;
-        let wm_h: f32 = icon_h * 0.46;
-        let wm_w = w * wm_h / h;
-        let gap = icon_h * 0.22;
-        let total = icon_h + gap + wm_w;
-        let x0 = (bw - total) / 2.0;
-        let y0 = bh * 0.40 - icon_h / 2.0;
-        let icon = icon_svg(c, Shape::Squircle, false).replacen(
-            "width=\"512\" height=\"512\"",
-            &format!("x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{icon_h:.2}\" height=\"{icon_h:.2}\""),
-            1,
-        );
-        let wm_inner = wm.replacen(
+fn write_banner(r: &Renderer, src_dir: &Path, out: &Path) -> Result<()> {
+    let (lock, w, h) = lockup(r, src_dir, LOGO_RED, WHITE, LOGO_RED)?;
+    for (name, bw, bh) in [
+        ("export/readme-banner.png", 1600.0f32, 480.0f32),
+        ("export/web/og-image.png", 1200.0, 630.0),
+    ] {
+        let lw = bw * 0.62;
+        let lh = h * lw / w;
+        let (x0, y0) = ((bw - lw) / 2.0, bh * 0.42 - lh / 2.0);
+        let inner = lock.replacen(
             &format!("width=\"{w:.0}\" height=\"{h:.0}\""),
-            &format!("x=\"{:.2}\" y=\"{:.2}\" width=\"{wm_w:.2}\" height=\"{wm_h:.2}\"", x0 + icon_h + gap, y0 + (icon_h - wm_h) / 2.0),
+            &format!("x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{lw:.2}\" height=\"{lh:.2}\""),
             1,
         );
-        let tag_y = y0 + icon_h + bh * 0.16;
-        let tag_size = bh * 0.052;
+        let tag_y = y0 + lh + bh * 0.15;
+        let tag_size = bh * 0.05;
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {bw} {bh}" width="{bw}" height="{bh}">
-<defs>
-<radialGradient id="bn1" cx="0.18" cy="0.0" r="0.9"><stop offset="0" stop-color="{RED_600}" stop-opacity="0.75"/><stop offset="1" stop-color="{RED_600}" stop-opacity="0"/></radialGradient>
-<radialGradient id="bn2" cx="0.95" cy="1.1" r="0.7"><stop offset="0" stop-color="{RED_400}" stop-opacity="0.35"/><stop offset="1" stop-color="{RED_400}" stop-opacity="0"/></radialGradient>
-</defs>
-<rect width="{bw}" height="{bh}" fill="{BG_0}"/><rect width="{bw}" height="{bh}" fill="url(#bn1)"/><rect width="{bw}" height="{bh}" fill="url(#bn2)"/>
-{icon}{wm_inner}
+<rect width="{bw}" height="{bh}" fill="{BLACK}"/>
+{inner}
 <text x="{cx}" y="{tag_y:.1}" text-anchor="middle" font-family="Inter" font-weight="500" font-size="{tag_size:.1}" fill="#FFFFFF" fill-opacity="0.72" letter-spacing="0.5">Your music. Online or offline. Faster than anything else.</text>
 </svg>"##,
             cx = bw / 2.0
@@ -657,7 +921,13 @@ fn write_sheet(r: &Renderer, concepts: &[Concept], path: &Path) -> Result<()> {
     const TOP: f32 = 250.0;
     const ROW_H: f32 = CELL + 46.0;
     let cols = [
-        "On dark", "On light", "Round crop", "Mono white", "Mono black", "Themed icon", "16 px (×8)",
+        "On dark",
+        "On light",
+        "Round crop",
+        "Mono white",
+        "Mono black",
+        "Themed icon",
+        "16 px (×8)",
     ];
     let width = MARGIN * 2.0 + LABEL_W + cols.len() as f32 * (CELL + GAP) - GAP;
     let height = TOP + concepts.len() as f32 * ROW_H + 120.0;
@@ -666,9 +936,13 @@ fn write_sheet(r: &Renderer, concepts: &[Concept], path: &Path) -> Result<()> {
     let _ = write!(
         body,
         r##"<rect width="{width}" height="{height}" fill="#0B0B0E"/>
-<text x="{MARGIN}" y="104" font-family="Inter" font-weight="800" font-size="52" fill="#FFFFFF" letter-spacing="-1.5">TecnoMusic logo concepts</text>
+<text x="{MARGIN}" y="104" font-family="Inter" font-weight="800" font-size="52" fill="#FFFFFF" letter-spacing="-1.5">TecnoMusic logo options</text>
 <text x="{MARGIN}" y="150" font-family="Inter" font-weight="500" font-size="24" fill="#FFFFFF" fill-opacity="0.6">Rendered by `cargo xtask brand` from branding/src. Pick: {pick}. Checklist: 16 px, mono, silhouette, crops, themed icon.</text>"##,
-        pick = concepts.iter().find(|c| c.key == PICK).map(|c| c.title).unwrap_or("?")
+        pick = concepts
+            .iter()
+            .find(|c| c.key == PICK)
+            .map(|c| c.title)
+            .unwrap_or("?")
     );
     for (i, label) in cols.iter().enumerate() {
         let x = MARGIN + LABEL_W + i as f32 * (CELL + GAP) + CELL / 2.0;
@@ -681,24 +955,29 @@ fn write_sheet(r: &Renderer, concepts: &[Concept], path: &Path) -> Result<()> {
 
     for (row, c) in concepts.iter().enumerate() {
         let y = TOP + row as f32 * ROW_H;
-        let picked = c.key == PICK;
+        let blurb: String = c
+            .blurb
+            .split('|')
+            .enumerate()
+            .map(|(i, l)| {
+                format!(
+                    "<tspan x=\"{MARGIN}\" dy=\"{}\">{l}</tspan>",
+                    if i == 0 { 0 } else { 26 }
+                )
+            })
+            .collect();
         let _ = write!(
             body,
-            r##"<text x="{MARGIN}" y="{}" font-family="Inter" font-weight="800" font-size="40" fill="#FFFFFF" letter-spacing="-1">{}</text>
-<text x="{MARGIN}" y="{}" font-family="Inter" font-weight="500" font-size="19" fill="#FFFFFF" fill-opacity="0.6">{}</text>"##,
-            y + 100.0,
+            r##"<text x="{MARGIN}" y="{}" font-family="Inter" font-weight="800" font-size="38" fill="#FFFFFF" letter-spacing="-1">{}</text>
+<text x="{MARGIN}" y="{}" font-family="Inter" font-weight="500" font-size="19" fill="#FFFFFF" fill-opacity="0.6">{blurb}</text>"##,
+            y + 96.0,
             c.title,
-            y + 136.0,
-            c.blurb
-                .split('|')
-                .enumerate()
-                .map(|(i, l)| format!("<tspan x=\"{MARGIN}\" dy=\"{}\">{l}</tspan>", if i == 0 { 0 } else { 26 }))
-                .collect::<String>()
+            y + 132.0,
         );
-        if picked {
+        if c.key == PICK {
             let _ = write!(
                 body,
-                r##"<rect x="{MARGIN}" y="{}" width="118" height="40" rx="20" fill="{RED_500}"/>
+                r##"<rect x="{MARGIN}" y="{}" width="118" height="40" rx="20" fill="{LOGO_RED}"/>
 <text x="{}" y="{}" text-anchor="middle" font-family="Inter" font-weight="800" font-size="20" fill="#FFFFFF" letter-spacing="1">PICK</text>"##,
                 y + 184.0,
                 MARGIN + 59.0,
@@ -713,8 +992,17 @@ fn write_sheet(r: &Renderer, concepts: &[Concept], path: &Path) -> Result<()> {
                 cell_x(i)
             );
         };
-        let image = |body: &mut String, i: usize, img: &RgbaImage, size: f32, pixelated: bool| -> Result<()> {
-            let style = if pixelated { " style=\"image-rendering:pixelated\"" } else { "" };
+        let image = |body: &mut String,
+                     i: usize,
+                     img: &RgbaImage,
+                     size: f32,
+                     pixelated: bool|
+         -> Result<()> {
+            let style = if pixelated {
+                " style=\"image-rendering:pixelated\""
+            } else {
+                ""
+            };
             let _ = write!(
                 body,
                 r#"<image x="{:.1}" y="{:.1}" width="{size}" height="{size}" href="{}"{style}/>"#,
@@ -725,21 +1013,58 @@ fn write_sheet(r: &Renderer, concepts: &[Concept], path: &Path) -> Result<()> {
             Ok(())
         };
         let big = 180.0;
-        tile(&mut body, 0, BG_0);
-        image(&mut body, 0, &icon_png(r, c, Shape::Squircle, 360)?, big, false)?;
+        tile(&mut body, 0, "#1A1A20");
+        image(
+            &mut body,
+            0,
+            &icon_png(r, c, Shape::Squircle, 360)?,
+            big,
+            false,
+        )?;
         tile(&mut body, 1, "#F4F4F6");
-        image(&mut body, 1, &icon_png(r, c, Shape::Squircle, 360)?, big, false)?;
+        image(
+            &mut body,
+            1,
+            &icon_png(r, c, Shape::Squircle, 360)?,
+            big,
+            false,
+        )?;
         tile(&mut body, 2, "#1A1A20");
-        image(&mut body, 2, &icon_png(r, c, Shape::Circle, 360)?, big, false)?;
+        image(
+            &mut body,
+            2,
+            &icon_png(r, c, Shape::Circle, 360)?,
+            big,
+            false,
+        )?;
         tile(&mut body, 3, BG_0);
-        image(&mut body, 3, &r.render_square(&mono_svg(c, WHITE, 0.8), 360)?, big, false)?;
+        image(
+            &mut body,
+            3,
+            &r.render_square(&mono_svg(c, WHITE, 0.8), 360)?,
+            big,
+            false,
+        )?;
         tile(&mut body, 4, "#FFFFFF");
-        image(&mut body, 4, &r.render_square(&mono_svg(c, BG_0, 0.8), 360)?, big, false)?;
+        image(
+            &mut body,
+            4,
+            &r.render_square(&mono_svg(c, BG_0, 0.8), 360)?,
+            big,
+            false,
+        )?;
         // Android 13+ themed icon: launcher draws the monochrome layer tinted.
         tile(&mut body, 5, "#2B2930");
         let themed = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><circle cx="256" cy="256" r="256" fill="#5C1A1B"/>{}</svg>"##,
-            glyph_at_scale(c, "#FFDAD6", ADAPTIVE_SAFE_RADIUS * 512.0 / c.metrics.radius * (108.0 / 72.0), 256.0, 256.0, "t")
+            glyph_at_scale(
+                c,
+                "#FFDAD6",
+                ADAPTIVE_SAFE_RADIUS * 512.0 / c.metrics.radius * (108.0 / 72.0),
+                256.0,
+                256.0,
+                "t"
+            )
         );
         image(&mut body, 5, &r.render_square(&themed, 360)?, big, false)?;
         tile(&mut body, 6, "#1A1A20");
