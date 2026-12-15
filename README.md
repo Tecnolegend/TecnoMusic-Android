@@ -54,6 +54,9 @@ TECNO_AUDIUS_API_KEY=...      # optional
 `ANDROID_KEYSTORE_B64` and `ANDROID_KEYSTORE_PASSWORD` secrets are set. Keystores and
 `.env` are never committed.
 
+**Releases**: Actions → *release* → Run workflow (version from `Cargo.toml`) builds signed
+APKs, tags `v<version>` and `core-v<version>` and publishes the private GitHub release.
+
 Desktop (development only): `dx serve -p tecnomusic --platform desktop --features desktop`.
 
 ## Screens (the real app, desktop dev build)
