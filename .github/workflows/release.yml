@@ -1,0 +1,78 @@
+name: release
+
+# Run from the Actions tab ("Run workflow"). Builds signed APKs, then creates
+# the tags v<version> and core-v<version> on the chosen commit and a GitHub
+# release with the APKs. Needs the ANDROID_KEYSTORE_B64 and
+# ANDROID_KEYSTORE_PASSWORD secrets (Settings > Secrets and variables > Actions).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.1.0 (must match Cargo.toml)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: "30.0.16248370"
+  ANDROID_PLATFORM: "android-36"
+  BUILD_TOOLS: "37.0.0"
+  DX_VERSION: "0.7.10"
+  DX_TELEMETRY_ENABLED: "false"
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: version matches Cargo.toml
+        run: grep -q "^version = \"${{ inputs.version }}\"" Cargo.toml
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: SDK packages
+        run: sdkmanager "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}"
+      - uses: cargo-bins/cargo-binstall@main
+      - name: dioxus-cli
+        run: cargo binstall -y dioxus-cli@${DX_VERSION}
+      - name: signing config
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Set the ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD secrets first"; exit 1
+          fi
+          dir="$RUNNER_TEMP/signing"; mkdir -p "$dir"
+          echo "$KEYSTORE_B64" | base64 -d > "$dir/release.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=tecnomusic\nkeyPassword=%s\n' \
+            "$dir/release.jks" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$dir/signing.properties"
+          echo "TECNO_SIGNING_PROPERTIES=$dir/signing.properties" >> "$GITHUB_ENV"
+      - name: build signed APKs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+          TECNO_JAMENDO_CLIENT_ID: ${{ secrets.TECNO_JAMENDO_CLIENT_ID }}
+          TECNO_AUDIUS_API_KEY: ${{ secrets.TECNO_AUDIUS_API_KEY }}
+        run: cargo xtask android
+      - name: tags and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git rev-parse -q --verify "refs/tags/core-v$VERSION" >/dev/null || git tag -a "core-v$VERSION" -m "tecno-core $VERSION"
+          git push origin "core-v$VERSION" || true
+          gh release create "v$VERSION" dist/*.apk \
+            --target "$GITHUB_SHA" \
+            --title "TecnoMusic $VERSION" \
+            --notes "Most phones: TecnoMusic-$VERSION-arm64-v8a.apk. Emulators/Chromebooks: x86_64. Not sure: universal. Android 11+, 64-bit. See PROGRESS.md for what is in this version."
