@@ -69,14 +69,22 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           cargo ndk -t arm64-v8a clippy -p tecnomusic -p tecno-ui --features tecnomusic/mobile -- -D warnings
-      - name: release signing (only when the keystore secret is set)
+      # Without the keystore secret the APKs get a throwaway key, so they still
+      # install for testing. A later build can't update them in place.
+      - name: release signing (throwaway key when the keystore secret is not set)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        if: ${{ env.KEYSTORE_B64 != '' }}
         run: |
           dir="$RUNNER_TEMP/signing"; mkdir -p "$dir"
-          echo "$KEYSTORE_B64" | base64 -d > "$dir/release.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$dir/release.jks"
+          else
+            KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
+            keytool -genkeypair -keystore "$dir/release.jks" -storepass "$KEYSTORE_PASSWORD" \
+              -keypass "$KEYSTORE_PASSWORD" -alias tecnomusic -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=TecnoMusic test build"
+          fi
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=tecnomusic\nkeyPassword=%s\n' \
             "$dir/release.jks" "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$dir/signing.properties"
           echo "TECNO_SIGNING_PROPERTIES=$dir/signing.properties" >> "$GITHUB_ENV"
