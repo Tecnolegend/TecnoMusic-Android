@@ -42,6 +42,9 @@ pub fn Art(artwork: Option<String>, hues: (u16, u16), class: Option<String>) -> 
 
 /// Where a song plays from, without naming catalogues.
 pub fn source_label(t: &Track) -> &'static str {
+    if t.is_live() {
+        return "Live radio";
+    }
     match t.source {
         Source::Local => "On this device",
         Source::Downloaded => "Downloaded",

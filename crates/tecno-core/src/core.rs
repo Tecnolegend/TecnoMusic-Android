@@ -279,6 +279,16 @@ impl Core {
 
     pub fn play(&self, tracks: &[Track], start: usize) {
         *self.radio.lock() = None;
+        if let Some(uuid) = tracks
+            .get(start)
+            .and_then(|t| t.id.strip_prefix("radio:"))
+            .map(str::to_string)
+        {
+            // Stations ask players to report plays (it ranks them).
+            let _ = std::thread::Builder::new()
+                .name("tm-radio-click".into())
+                .spawn(move || crate::providers::radio::register_click(&uuid));
+        }
         self.play_list(tracks, start);
     }
 

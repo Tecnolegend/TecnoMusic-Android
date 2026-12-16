@@ -41,6 +41,7 @@ offered only where the provider marks a track downloadable.
 | [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) | Core data CC0; 1 request/s, identifying User-Agent | Fixing names, albums and genres of untagged local files |
 | [Cover Art Archive](https://coverartarchive.org) | Per-image terms | Album artwork for local files that have none |
 | [LRCLIB](https://lrclib.net/docs) | Free, no key | Synced and plain lyrics (cached on the device) |
+| [Radio Browser](https://api.radio-browser.info) | Free community directory, no key | Live station listings; audio streams come straight from each station |
 
 ## Build tooling only (not shipped)
 

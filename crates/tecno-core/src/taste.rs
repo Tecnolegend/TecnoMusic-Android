@@ -148,7 +148,8 @@ impl Profile {
 
     fn add_artist(&mut self, artist: &str, w: f32) {
         let k = artist_key(artist);
-        if !k.is_empty() {
+        // Radio stations are all "Live radio": not an artist.
+        if !k.is_empty() && k != "live radio" {
             *self.artists.entry(k).or_default() += w;
         }
     }
@@ -327,6 +328,7 @@ fn pool(lib: &Library, p: &Profile) -> Vec<Track> {
     v.extend(lib.recently_played(60));
     dedupe(v)
         .into_iter()
+        .filter(|t| !t.is_live())
         // Untagged, unnamed files say nothing about taste.
         .filter(|t| {
             !p.hidden.contains(&t.id) && (t.artist != "Unknown artist" || t.genre.is_some())
@@ -582,6 +584,25 @@ pub fn online_feed(lib: &Library, keys: &Keys, provs: &[Provider]) -> Vec<Shelf>
             tracks: picks,
         });
     }
+    // Live stations for the listener's top styles.
+    let stations: Vec<Track> = std::thread::scope(|sc| {
+        let hs: Vec<_> = tags
+            .iter()
+            .take(2)
+            .map(|t| sc.spawn(move || providers::radio::by_tag(t, 8).unwrap_or_default()))
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    let stations = diversify(
+        dedupe(stations)
+            .into_iter()
+            .map(|t| (p.score(&t) + (1.0 + t.popularity as f32).log10(), t))
+            .collect(),
+        12,
+        12,
+    );
     // One "More <tag>" row per strong tag, from what was not already shown.
     let shown: HashSet<String> = shelves
         .iter()
@@ -600,6 +621,16 @@ pub fn online_feed(lib: &Library, keys: &Keys, provs: &[Provider]) -> Vec<Shelf>
                 tracks: row,
             });
         }
+    }
+    if stations.len() >= 3 {
+        let at = shelves.len().min(1);
+        shelves.insert(
+            at,
+            Shelf {
+                title: "Live radio for you".into(),
+                tracks: stations,
+            },
+        );
     }
     shelves
 }
