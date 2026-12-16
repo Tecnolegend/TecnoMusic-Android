@@ -1,14 +1,15 @@
 //! Shared building blocks: artwork, track rows, lists, cards, switches.
 
 use dioxus::prelude::*;
+use tecno_core::taste::Mix;
 use tecno_core::{Source, Track};
 
 use crate::icons::{Ico, Icon};
-use crate::state::{Sheet, core, use_app};
+use crate::state::{Sheet, View, core, use_app};
 use crate::virtual_list::Window;
 
 /// URL for artwork: local thumbnails go through the `/art/` asset handler;
-/// remote artwork is used only while online (Offline makes zero requests).
+/// remote artwork only while online.
 pub fn art_url(artwork: Option<&str>, offline: bool) -> Option<String> {
     let a = artwork?;
     if a.starts_with("https://") {
@@ -17,10 +18,12 @@ pub fn art_url(artwork: Option<&str>, offline: bool) -> Option<String> {
     Some(format!("/art/{}", tecno_core::net::enc(a)))
 }
 
+/// Artwork with the TecnoMusic mark underneath, so songs without a cover
+/// (or while it loads) show the logo instead of a blank tile.
 #[component]
 pub fn Art(artwork: Option<String>, hues: (u16, u16), class: Option<String>) -> Element {
     let app = use_app();
-    let offline = app.settings.read().offline;
+    let offline = !(app.online)();
     let url = art_url(artwork.as_deref(), offline);
     let mut failed = use_signal(|| false);
     let class = class.unwrap_or_default();
@@ -37,13 +40,12 @@ pub fn Art(artwork: Option<String>, hues: (u16, u16), class: Option<String>) -> 
     }
 }
 
-pub fn source_label(t: &Track) -> String {
-    match (t.source, t.provider) {
-        (Source::Local, _) => "On this device".into(),
-        (Source::Downloaded, Some(p)) => format!("Downloaded · {}", p.label()),
-        (Source::Downloaded, None) => "Downloaded".into(),
-        (Source::Online, Some(p)) => p.label().into(),
-        (Source::Online, None) => "Online".into(),
+/// Where a song plays from, without naming catalogues.
+pub fn source_label(t: &Track) -> &'static str {
+    match t.source {
+        Source::Local => "On this device",
+        Source::Downloaded => "Downloaded",
+        Source::Online => "Streaming",
     }
 }
 
@@ -76,13 +78,9 @@ pub fn TrackRow(
                     if downloaded {
                         span { class: "dl", Ico { icon: Icon::DlOk } }
                     }
-                    if let Some(l) = &track.licence {
-                        if track.source != Source::Local { span { class: "lic", "{l}" } }
-                    }
                     span { "{track.artist}" }
                 }
             }
-            span { class: "side", "{track.duration_label()}" }
             button {
                 class: "icon-btn press",
                 aria_label: "More",
@@ -110,7 +108,7 @@ pub fn TrackList(tracks: ReadSignal<Vec<Track>>) -> Element {
     }
 }
 
-const ROW_H: f64 = 64.0;
+const ROW_H: f64 = 60.0;
 
 /// Virtualised list for big libraries: only visible rows exist in the DOM.
 /// `scroll` is the enclosing screen's scrollTop; `offset` the list's top within it.
@@ -149,23 +147,19 @@ pub fn Card(
     subtitle: String,
     artwork: Option<String>,
     hues: (u16, u16),
-    badge: Option<String>,
     round: Option<bool>,
     onclick: EventHandler<()>,
 ) -> Element {
     rsx! {
         button { class: if round.unwrap_or(false) { "card round press" } else { "card press" }, onclick: move |_| onclick.call(()),
-            div { style: "position:relative",
-                Art { artwork, hues }
-                if let Some(b) = badge { span { class: "badge", "{b}" } }
-            }
+            Art { artwork, hues }
             b { "{title}" }
             small { "{subtitle}" }
         }
     }
 }
 
-/// Horizontal shelf of track cards; tapping plays from that card.
+/// Horizontal shelf of song cards; tapping plays from that card.
 #[component]
 pub fn TrackShelf(tracks: ReadSignal<Vec<Track>>) -> Element {
     let app = use_app();
@@ -175,11 +169,6 @@ pub fn TrackShelf(tracks: ReadSignal<Vec<Track>>) -> Element {
             for i in 0..n {
                 {
                     let t = tracks.read()[i].clone();
-                    let badge = match t.source {
-                        Source::Online => t.licence.clone().or(t.provider.map(|p| p.label().to_string())),
-                        Source::Downloaded => Some("Saved".to_string()),
-                        Source::Local => None,
-                    };
                     rsx! {
                         Card {
                             key: "{t.id}",
@@ -187,8 +176,54 @@ pub fn TrackShelf(tracks: ReadSignal<Vec<Track>>) -> Element {
                             subtitle: t.artist.clone(),
                             artwork: t.artwork.clone(),
                             hues: t.art_hues,
-                            badge,
                             onclick: move |_| app.play(&tracks.read(), i),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Cover for a generated mix: a 2x2 collage of its songs' artwork, or the
+/// mark on the mix's colour, with the mix name printed on it.
+#[component]
+pub fn MixCover(mix: Mix, class: Option<String>) -> Element {
+    let app = use_app();
+    let offline = !(app.online)();
+    let urls: Vec<String> = mix
+        .artwork
+        .iter()
+        .filter_map(|a| art_url(Some(a), offline))
+        .collect();
+    let class = class.unwrap_or_default();
+    rsx! {
+        div { class: "mixcover {class}", style: "--a:{mix.hues.0};--b:{mix.hues.1}",
+            if urls.len() >= 4 {
+                div { class: "collage", for u in urls.iter().take(4) { img { key: "{u}", src: "{u}", loading: "lazy", alt: "" } } }
+            } else if let Some(u) = urls.first() {
+                img { class: "solo", src: "{u}", loading: "lazy", alt: "" }
+            } else {
+                div { class: "art" }
+            }
+            span { class: "mixname", "{mix.title}" }
+        }
+    }
+}
+
+#[component]
+pub fn MixShelf(mixes: Vec<Mix>) -> Element {
+    let app = use_app();
+    rsx! {
+        div { class: "shelf",
+            for m in mixes {
+                {
+                    let m2 = m.clone();
+                    rsx! {
+                        button { key: "{m.id}", class: "card mix press",
+                            onclick: move |_| app.push(View::Mix(m2.title.clone(), m2.subtitle.clone(), m2.tracks.clone())),
+                            MixCover { mix: m.clone() }
+                            small { "{m.subtitle}" }
                         }
                     }
                 }
@@ -203,6 +238,19 @@ pub fn ShelfSkeleton() -> Element {
         div { class: "shelf",
             for i in 0..4 {
                 div { key: "{i}", class: "skel-card", div { class: "skeleton" } i { class: "skeleton" } i { class: "skeleton", style: "width:45%" } }
+            }
+        }
+    }
+}
+
+/// Section heading with an optional "Show all".
+#[component]
+pub fn Section(title: String, onmore: Option<EventHandler<()>>) -> Element {
+    rsx! {
+        div { class: "sec",
+            h3 { "{title}" }
+            if let Some(h) = onmore {
+                button { onclick: move |_| h.call(()), "Show all" }
             }
         }
     }

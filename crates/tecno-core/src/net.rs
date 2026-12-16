@@ -24,7 +24,11 @@ pub type NetResult<T> = Result<T, NetError>;
 static OFFLINE: AtomicBool = AtomicBool::new(false);
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
-const USER_AGENT: &str = concat!("TecnoMusic/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(
+    "TecnoMusic/",
+    env!("CARGO_PKG_VERSION"),
+    " ( music player app )"
+);
 
 /// Global network gate.
 pub struct Net;

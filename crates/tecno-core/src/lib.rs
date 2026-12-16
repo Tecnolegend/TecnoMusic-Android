@@ -6,12 +6,14 @@ pub mod demo;
 pub mod downloads;
 pub mod library;
 pub mod lyrics;
+pub mod meta;
 pub mod model;
 pub mod net;
 pub mod player;
 pub mod providers;
 pub mod queue;
 pub mod scanner;
+pub mod taste;
 pub mod testutil;
 
 pub use crate::core::{Core, Paths, Settings, background};

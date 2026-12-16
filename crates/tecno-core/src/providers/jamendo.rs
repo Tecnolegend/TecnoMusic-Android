@@ -10,7 +10,7 @@ const BASE: &str = "https://api.jamendo.com/v3.0/tracks/";
 fn client_id(keys: &Keys) -> NetResult<&str> {
     keys.jamendo_client_id
         .as_deref()
-        .ok_or_else(|| NetError::Http("add a Jamendo client ID in Settings".into()))
+        .ok_or_else(|| NetError::Http("source not configured".into()))
 }
 
 fn fetch(keys: &Keys, extra: &str, limit: usize) -> NetResult<Vec<Track>> {
@@ -42,6 +42,23 @@ pub fn search(keys: &Keys, q: &str, limit: usize) -> NetResult<Vec<Track>> {
     fetch(keys, &format!("&search={}&order=relevance", enc(q)), limit)
 }
 
+/// Tracks matching any of `tags` (genres or moods), most popular this month.
+pub fn by_tags(keys: &Keys, tags: &[String], limit: usize) -> NetResult<Vec<Track>> {
+    let t: Vec<String> = tags
+        .iter()
+        .map(|g| g.to_ascii_lowercase().replace(['-', ' '], ""))
+        .filter(|g| !g.is_empty())
+        .collect();
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
+    fetch(
+        keys,
+        &format!("&fuzzytags={}&boost=popularity_month", enc(&t.join(" "))),
+        limit,
+    )
+}
+
 pub fn trending(keys: &Keys, genre: Option<&str>, limit: usize) -> NetResult<Vec<Track>> {
     let tag = genre
         .map(|g| {
@@ -54,15 +71,58 @@ pub fn trending(keys: &Keys, genre: Option<&str>, limit: usize) -> NetResult<Vec
     fetch(keys, &format!("&order=popularity_week{tag}"), limit)
 }
 
+/// Jamendo returns HTML entities in names ("Love&#039;s").
+pub(crate) fn unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let Some(end) = tail.find(';').filter(|e| *e <= 10) else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        let ent = &tail[1..end];
+        let ch = match ent {
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            _ => ent
+                .strip_prefix("#x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => {
+                out.push(c);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn parse(v: &serde_json::Value) -> Option<Track> {
     let id = s(v, "id");
     let audio = s(v, "audio");
     if id.is_empty() || audio.is_empty() {
         return None;
     }
-    let mut t = Track::new(format!("jamendo:{id}"), s(v, "name"), audio);
-    t.artist = s(v, "artist_name");
-    t.album = s(v, "album_name");
+    let mut t = Track::new(format!("jamendo:{id}"), unescape(&s(v, "name")), audio);
+    t.artist = unescape(&s(v, "artist_name"));
+    t.album = unescape(&s(v, "album_name"));
     t.duration_ms = v["duration"].as_u64().unwrap_or(0) as u32 * 1000;
     t.source = Source::Online;
     t.provider = Some(Provider::Jamendo);
@@ -73,7 +133,13 @@ fn parse(v: &serde_json::Value) -> Option<Track> {
     t.download_allowed = v["audiodownload_allowed"].as_bool().unwrap_or(false);
     let dl = s(v, "audiodownload");
     t.download_url = (t.download_allowed && !dl.is_empty()).then_some(dl);
-    t.genre = v["musicinfo"]["tags"]["genres"][0].as_str().map(Into::into);
+    // Genre and mood tags, comma separated: the taste engine reads them all.
+    let tags: Vec<&str> = ["genres", "vartags"]
+        .iter()
+        .flat_map(|k| v["musicinfo"]["tags"][*k].as_array().into_iter().flatten())
+        .filter_map(|x| x.as_str())
+        .collect();
+    t.genre = (!tags.is_empty()).then(|| tags.join(","));
     t.year = s(v, "releasedate").get(..4).and_then(|y| y.parse().ok());
     t.art_hues = Track::hues_for(&t.album);
     Some(t)

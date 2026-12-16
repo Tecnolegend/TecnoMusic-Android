@@ -94,6 +94,9 @@ pub struct Track {
     pub year: Option<u32>,
     /// Two hues (0..360) used for generated artwork until real artwork exists.
     pub art_hues: (u16, u16),
+    /// Provider-side popularity (plays/listens) when known; ranks search and feed.
+    #[serde(default)]
+    pub popularity: u32,
 }
 
 impl Track {
@@ -144,6 +147,7 @@ impl Track {
             track_no: None,
             year: None,
             art_hues,
+            popularity: 0,
         }
     }
 }

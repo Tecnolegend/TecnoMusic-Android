@@ -19,8 +19,8 @@ pub fn Detail(view: View) -> Element {
             View::Artist(a) => lib.artist_tracks(a),
             View::Playlist(id, _) => lib.playlist_tracks(*id),
             View::Favourites => lib.favourites(),
-            View::Online(_, list) => list.clone(),
-            View::Settings => Vec::new(),
+            View::Online(_, list) | View::Mix(_, _, list) => list.clone(),
+            _ => Vec::new(),
         }
     }));
     let first: Option<Track> = tracks.read().first().cloned();
@@ -32,13 +32,10 @@ pub fn Detail(view: View) -> Element {
         ),
         View::Artist(a) => (a.clone(), "Artist".to_string(), true),
         View::Playlist(_, n) => (n.clone(), "Playlist".to_string(), false),
-        View::Favourites => (
-            "Favourites".to_string(),
-            "Songs you love".to_string(),
-            false,
-        ),
-        View::Online(t, _) => (t.clone(), "Online".to_string(), false),
-        View::Settings => (String::new(), String::new(), false),
+        View::Favourites => ("Liked Songs".to_string(), "Playlist".to_string(), false),
+        View::Online(t, _) => (t.clone(), "Playlist".to_string(), false),
+        View::Mix(t, sub, _) => (t.clone(), sub.clone(), false),
+        _ => (String::new(), String::new(), false),
     };
     let n = tracks.read().len();
     let mins: u64 = tracks
@@ -65,17 +62,21 @@ pub fn Detail(view: View) -> Element {
     rsx! {
         div { class: if round { "detail round" } else { "detail" },
             if matches!(view, View::Favourites) {
-                div { class: "art", style: "--a:356;--b:330;display:grid;place-items:center",
-                    span { style: "position:relative;z-index:2;width:72px;height:72px;display:grid", Ico { icon: Icon::HeartFill } }
-                }
+                div { class: "art liked-art big", Ico { icon: Icon::HeartFill } }
+            } else if let View::Mix(t, sub, list) = &view {
+                crate::components::MixCover { mix: tecno_core::taste::Mix {
+                    id: t.clone(), title: t.clone(), subtitle: sub.clone(), tracks: Vec::new(),
+                    hues: Track::hues_for(t),
+                    artwork: list.iter().filter_map(|x| x.artwork.clone()).take(4).collect(),
+                }, class: "big".to_string() }
             } else {
                 Art { artwork, hues }
             }
             h2 { "{title}" }
-            p { "{subtitle} · {n} songs · {mins} min" }
+            p { if mins > 0 { "{subtitle} · {n} songs · {mins} min" } else { "{subtitle} · {n} songs" } }
             div { class: "actions",
-                button { class: "btn primary press", disabled: n == 0, onclick: move |_| app.play(&tracks.read(), 0), Ico { icon: Icon::Play } "Play" }
-                button { class: "btn ghost press", disabled: n == 0, onclick: move |_| core().shuffle_play(&tracks.read()), Ico { icon: Icon::Shuffle } "Shuffle" }
+                button { class: "icon-btn press glass-thin", aria_label: "Shuffle", disabled: n == 0, onclick: move |_| core().shuffle_play(&tracks.read()), Ico { icon: Icon::Shuffle } }
+                button { class: "fab press", aria_label: "Play", disabled: n == 0, onclick: move |_| { core().set_shuffle(false); app.play(&tracks.read(), 0); }, Ico { icon: Icon::Play } }
                 if let Some(id) = playlist_id {
                     button { class: "icon-btn press glass-thin", aria_label: "Rename",
                         onclick: move |_| { let mut d = app.dialog; d.set(Some(Dialog::RenamePlaylist(id, title2.clone()))); },
@@ -88,7 +89,7 @@ pub fn Detail(view: View) -> Element {
         }
         if n == 0 {
             Empty { icon: Icon::Heart, title: "Nothing here yet".to_string(),
-                body: if matches!(view, View::Favourites) { "Tap the heart on any song to keep it here.".to_string() } else { "Add songs from any song's ⋯ menu.".to_string() } }
+                body: if matches!(view, View::Favourites) { "Tap the heart on any song to save it here.".to_string() } else { "Add songs from any song's ⋯ menu.".to_string() } }
         } else if n > 150 {
             VirtualTrackList { tracks, scroll, offset: 420.0 }
         } else {
@@ -102,8 +103,11 @@ pub fn view_title(v: &View) -> String {
     match v {
         View::Album(a) | View::Artist(a) => a.clone(),
         View::Playlist(_, n) => n.clone(),
-        View::Favourites => "Favourites".into(),
-        View::Online(t, _) => t.clone(),
+        View::Favourites => "Liked Songs".into(),
+        View::Online(t, _) | View::Mix(t, _, _) => t.clone(),
+        View::Downloads => "Downloads".into(),
+        View::Stats => "Your listening".into(),
+        View::Credits => "Licences and credits".into(),
         View::Settings => "Settings".into(),
     }
 }

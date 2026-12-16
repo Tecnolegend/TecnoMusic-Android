@@ -18,17 +18,22 @@ pub struct Keys {
     pub audius_api_key: Option<String>,
 }
 
+mod baked {
+    include!(concat!(env!("OUT_DIR"), "/keys.rs"));
+}
+
+fn unmask((data, mask): (&[u8], &[u8])) -> Option<String> {
+    let bytes: Vec<u8> = data.iter().zip(mask).map(|(d, m)| d ^ m).collect();
+    String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+}
+
 impl Keys {
-    /// Build-time defaults from the git-ignored `.env` (passed in by xtask as
-    /// env vars at compile time). Users can override them in Settings.
+    /// The app's own keys, baked in at build time from the git-ignored `.env`
+    /// (or CI secrets). Users never enter keys.
     pub fn from_build_env() -> Self {
         Keys {
-            jamendo_client_id: option_env!("TECNO_JAMENDO_CLIENT_ID")
-                .filter(|s| !s.is_empty())
-                .map(Into::into),
-            audius_api_key: option_env!("TECNO_AUDIUS_API_KEY")
-                .filter(|s| !s.is_empty())
-                .map(Into::into),
+            jamendo_client_id: unmask(baked::TECNO_JAMENDO_CLIENT_ID),
+            audius_api_key: unmask(baked::TECNO_AUDIUS_API_KEY),
         }
     }
 }
@@ -103,7 +108,85 @@ pub fn search_all(
             Err(e) => errors.push(format!("{}: {e}", p.label())),
         }
     }
-    (interleave(lists), errors)
+    let merged = interleave(lists);
+    (rank(q, merged), errors)
+}
+
+/// Lowercase words, punctuation dropped: "Headlights (feat. KIDDO)" -> "headlights feat kiddo".
+pub fn normalize(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How well `t` answers the query `q` (already normalised).
+pub fn relevance(q: &str, t: &Track) -> f32 {
+    if q.is_empty() {
+        return 0.0;
+    }
+    let title = normalize(&t.title);
+    let artist = normalize(&t.artist);
+    let words: Vec<&str> = q.split(' ').collect();
+    let in_text = |text: &str| {
+        let tw: Vec<&str> = text.split(' ').collect();
+        words
+            .iter()
+            .filter(|w| tw.iter().any(|x| x.starts_with(**w)))
+            .count() as f32
+            / words.len() as f32
+    };
+    let mut score: f32 = if title == q {
+        100.0
+    } else if title.starts_with(q) {
+        82.0
+    } else if title.contains(q) {
+        68.0
+    } else {
+        50.0 * in_text(&title)
+    };
+    let both = format!("{title} {artist}");
+    if in_text(&both) >= 1.0 {
+        score += 25.0;
+    }
+    if artist == q {
+        score += 60.0;
+    } else if artist.contains(q) {
+        score += 30.0;
+    }
+    if in_text(&both) == 0.0 {
+        return 0.0;
+    }
+    score += (8.0 * (1.0 + t.popularity as f32).log10()).min(30.0);
+    let raw = t.title.to_lowercase();
+    if raw.contains('_') || raw.contains("mp3") || raw.contains("kbps") || raw.contains("64kb") {
+        score -= 40.0;
+    }
+    if t.duration_ms > 0 && t.duration_ms < 45_000 {
+        score -= 25.0;
+    }
+    score
+}
+
+/// Sorts by relevance, drops results unrelated to the query and duplicates
+/// (same title and artist from two sources).
+pub fn rank(query: &str, tracks: Vec<Track>) -> Vec<Track> {
+    let q = normalize(query);
+    let mut scored: Vec<(f32, Track)> = tracks
+        .into_iter()
+        .map(|t| (relevance(&q, &t), t))
+        .filter(|(s, _)| *s > 12.0)
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut seen = std::collections::HashSet::new();
+    scored
+        .into_iter()
+        .filter(|(_, t)| seen.insert((normalize(&t.title), normalize(&t.artist))))
+        .map(|(_, t)| t)
+        .collect()
 }
 
 fn interleave(lists: Vec<Vec<Track>>) -> Vec<Track> {
@@ -170,6 +253,33 @@ mod tests {
             Some("CC0")
         );
         assert_eq!(licence_label("http://example.com"), None);
+    }
+
+    #[test]
+    fn ranks_exact_titles_first_and_drops_junk() {
+        let mk = |id: &str, title: &str, artist: &str, pop: u32| {
+            let mut t = Track::new(id, title, "");
+            t.artist = artist.into();
+            t.popularity = pop;
+            t.duration_ms = 150_000;
+            t
+        };
+        let out = rank(
+            "Montagem Xonada",
+            vec![
+                mk("a", "montagem_xonada_mp3_64kb", "someone", 0),
+                mk("b", "Unrelated Song", "Nobody", 900_000),
+                mk("c", "MONTAGEM XONADA", "MXZI", 5_000),
+                mk("d", "Montagem Xonada (Slowed)", "Fan", 100),
+                mk("e", "Montagem Xonada", "MXZI", 10),
+            ],
+        );
+        let ids: Vec<_> = out.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["c", "d", "a"],
+            "exact first, duplicate merged, unrelated dropped"
+        );
     }
 
     #[test]

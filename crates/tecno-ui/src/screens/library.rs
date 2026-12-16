@@ -13,6 +13,8 @@ enum Seg {
     Albums,
     Artists,
     Playlists,
+    Downloaded,
+    Device,
 }
 
 /// Starts a library scan in the background and reports the result.
@@ -39,7 +41,7 @@ pub fn rescan(app: crate::state::AppState) {
         app.toast(if r.added_or_updated > 0 {
             format!("Added {} songs", r.added_or_updated)
         } else {
-            format!("Library up to date · {} songs", core().lib.count(None))
+            format!("{} songs", core().lib.count(None))
         });
     });
 }
@@ -52,7 +54,11 @@ pub fn Library() -> Element {
     let scroll = use_context::<ScrollTop>().0;
     let songs = use_memo(move || {
         let _ = app.lib_version.read();
-        core().lib.tracks(None, sort())
+        match seg() {
+            Seg::Downloaded => core().lib.tracks(Some(Source::Downloaded), sort()),
+            Seg::Device => core().lib.tracks(Some(Source::Local), sort()),
+            _ => core().lib.tracks(None, sort()),
+        }
     });
     let albums = use_memo(move || {
         let _ = app.lib_version.read();
@@ -67,6 +73,7 @@ pub fn Library() -> Element {
         core().lib.playlists()
     });
     let fav_count = app.favs.read().len();
+    let dl_count = app.downloaded.read().len();
     let s = seg();
     let cycle_sort = move |_| {
         let next = match sort() {
@@ -76,57 +83,76 @@ pub fn Library() -> Element {
             Sort::Album => Sort::Recent,
         };
         sort.set(next);
-        app.toast(format!(
-            "Sorted by {}",
-            match next {
-                Sort::Recent => "recently added",
-                Sort::Title => "title",
-                Sort::Artist => "artist",
-                Sort::Album => "album",
-            }
-        ));
     };
+    let sort_label = match sort() {
+        Sort::Recent => "Recently added",
+        Sort::Title => "Title",
+        Sort::Artist => "Artist",
+        Sort::Album => "Album",
+    };
+    let is_list = matches!(s, Seg::Songs | Seg::Downloaded | Seg::Device);
     rsx! {
         div { class: "hdr",
-            h2 { "Library" }
-            if s == Seg::Songs { button { class: "icon-btn press", aria_label: "Sort", onclick: cycle_sort, Ico { icon: Icon::Sort } } }
+            h2 { "Your Library" }
             button { class: "icon-btn press", aria_label: "New playlist", onclick: move |_| { let mut d = app.dialog; d.set(Some(Dialog::NewPlaylist(None))); }, Ico { icon: Icon::Plus } }
         }
         div { class: "seg",
-            for (label, v) in [("Songs", Seg::Songs), ("Albums", Seg::Albums), ("Artists", Seg::Artists), ("Playlists", Seg::Playlists)] {
-                button { key: "{label}", class: if s == v { "chip on press" } else { "chip press" }, onclick: move |_| seg.set(v), "{label}" }
+            if s != Seg::Songs {
+                button { class: "chip press x", aria_label: "Clear filter", onclick: move |_| seg.set(Seg::Songs), Ico { icon: Icon::Close } }
+            }
+            for (label, v) in [("Playlists", Seg::Playlists), ("Albums", Seg::Albums), ("Artists", Seg::Artists), ("Downloaded", Seg::Downloaded), ("On this device", Seg::Device)] {
+                if s == Seg::Songs || s == v {
+                    button { key: "{label}", class: if s == v { "chip on press" } else { "chip press" }, onclick: move |_| seg.set(if s == v { Seg::Songs } else { v }), "{label}" }
+                }
             }
         }
-        button { class: "liked press", onclick: move |_| app.push(View::Favourites),
-            div { class: "art", Ico { icon: Icon::HeartFill } }
-            div { b { style: "font-size:16px;display:block", "Favourites" } small { "{fav_count} songs" } }
-        }
         if let Some(n) = (app.scanning)() {
-            div { class: "note glass", b { "Scanning… " } "{n} files checked" }
+            div { class: "scanbar", span { class: "spin" } "Scanning your music · {n}" }
         }
-        match s {
-            Seg::Songs => rsx! {
-                if songs.read().is_empty() {
+        if s == Seg::Songs {
+            div { class: "rows",
+                button { class: "row pinned", onclick: move |_| app.push(View::Favourites),
+                    div { class: "art liked-art", Ico { icon: Icon::HeartFill } }
+                    div { class: "meta", b { "Liked Songs" } small { span { "Playlist · {fav_count} songs" } } }
+                }
+                button { class: "row pinned", onclick: move |_| app.push(View::Downloads),
+                    div { class: "art dl-art", Ico { icon: Icon::Download } }
+                    div { class: "meta", b { "Downloads" } small { span { "{dl_count} songs saved" } } }
+                }
+                for p in playlists.read().iter().cloned() {
+                    button { key: "{p.id}", class: "row", onclick: move |_| app.push(View::Playlist(p.id, p.name.clone())),
+                        Art { artwork: None, hues: Track::hues_for(&p.name) }
+                        div { class: "meta", b { "{p.name}" } small { span { "Playlist · {p.count} songs" } } }
+                    }
+                }
+            }
+        }
+        if is_list {
+            if songs.read().is_empty() {
+                if s == Seg::Downloaded {
+                    Empty { icon: Icon::Download, title: "No downloads yet".to_string(),
+                        body: "Songs you download play without a connection.".to_string() }
+                } else {
                     Empty { icon: Icon::Folder, title: "No songs yet".to_string(),
-                        body: "TecnoMusic looks in your Music and Download folders. Downloads from Jamendo, Audius and the Internet Archive appear here too.".to_string(),
+                        body: "Music in your Music and Download folders shows up here.".to_string(),
                         if platform().name() == "android" && !platform().has_media_permission() {
                             button { class: "btn primary press", onclick: move |_| platform().request_media_permission(), "Allow access" }
                         }
                         button { class: "btn ghost press", onclick: move |_| rescan(app), "Scan now" }
                     }
-                } else {
-                    div { class: "sec",
-                        small { style: "color:var(--text-3)", "{songs.read().len()} songs" }
-                        div { style: "display:flex;gap:8px",
-                            button { class: "chip press", onclick: move |_| core().shuffle_play(&songs.read()), Ico { icon: Icon::Shuffle } "Shuffle" }
-                            button { class: "chip press", onclick: move |_| rescan(app), "Rescan" }
-                        }
-                    }
-                    VirtualTrackList { tracks: songs, scroll: scroll, offset: 260.0 }
                 }
-            },
+            } else {
+                div { class: "listbar",
+                    button { class: "sortbtn press", onclick: cycle_sort, Ico { icon: Icon::Sort } "{sort_label}" }
+                    span { "{songs.read().len()} songs" }
+                    button { class: "fab small press", aria_label: "Shuffle play", onclick: move |_| core().shuffle_play(&songs.read()), Ico { icon: Icon::Shuffle } }
+                }
+                VirtualTrackList { tracks: songs, scroll: scroll, offset: if s == Seg::Songs { 330.0 + 60.0 * playlists.read().len() as f64 } else { 190.0 } }
+            }
+        }
+        match s {
             Seg::Albums => rsx! {
-                div { class: "moods", style: "grid-template-columns:repeat(auto-fill,minmax(148px,1fr))",
+                div { class: "cards-grid",
                     for g in albums.read().iter().cloned() {
                         Card { key: "{g.name}", title: g.name.clone(), subtitle: g.subtitle.clone(), artwork: g.artwork.clone(), hues: g.art_hues,
                             onclick: move |_| app.push(View::Album(g.name.clone())) }
@@ -139,7 +165,7 @@ pub fn Library() -> Element {
                     for g in artists.read().iter().cloned() {
                         button { key: "{g.name}", class: "row", onclick: move |_| app.push(View::Artist(g.name.clone())),
                             Art { artwork: g.artwork.clone(), hues: g.art_hues, class: "round".to_string() }
-                            div { class: "meta", b { "{g.name}" } small { span { "{g.count} songs · {g.subtitle}" } } }
+                            div { class: "meta", b { "{g.name}" } small { span { "Artist · {g.count} songs" } } }
                         }
                     }
                 }
@@ -147,20 +173,25 @@ pub fn Library() -> Element {
             },
             Seg::Playlists => rsx! {
                 div { class: "rows",
+                    button { class: "row pinned", onclick: move |_| app.push(View::Favourites),
+                        div { class: "art liked-art", Ico { icon: Icon::HeartFill } }
+                        div { class: "meta", b { "Liked Songs" } small { span { "Playlist · {fav_count} songs" } } }
+                    }
                     for p in playlists.read().iter().cloned() {
                         button { key: "{p.id}", class: "row", onclick: move |_| app.push(View::Playlist(p.id, p.name.clone())),
                             Art { artwork: None, hues: Track::hues_for(&p.name) }
-                            div { class: "meta", b { "{p.name}" } small { span { "{p.count} songs · playlist" } } }
+                            div { class: "meta", b { "{p.name}" } small { span { "Playlist · {p.count} songs" } } }
                         }
                     }
-                }
-                if playlists.read().is_empty() {
-                    Empty { icon: Icon::Queue, title: "No playlists".to_string(), body: "Make one with the + button, or from any song's menu.".to_string(),
-                        button { class: "btn primary press", onclick: move |_| { let mut d = app.dialog; d.set(Some(Dialog::NewPlaylist(None))); }, "New playlist" }
+                    button { class: "row", onclick: move |_| { let mut d = app.dialog; d.set(Some(Dialog::NewPlaylist(None))); },
+                        div { class: "art add-art", Ico { icon: Icon::Plus } }
+                        div { class: "meta", b { "New playlist" } }
                     }
                 }
             },
+            _ => rsx! {},
         }
+        div { class: "foot-space" }
     }
 }
 
@@ -217,9 +248,8 @@ pub fn Downloads() -> Element {
     let scroll = use_context::<ScrollTop>().0;
     let list = if seg() == 1 { local } else { saved };
     rsx! {
-        div { class: "hdr", h2 { "Downloaded" } }
-        div { class: "storage glass",
-            b { "{gb(dl + lo)} of music" } " " small { style: "color:var(--text-3)", "saved for offline listening" }
+        div { class: "storage glass-thin",
+            b { "{gb(dl + lo)} of music on this phone" }
             div { class: "meter",
                 i { style: "width:{dl as f64 / total * 100.0}%;background:var(--red-400)" }
                 i { style: "width:{lo as f64 / total * 100.0}%;background:#8C8C96" }
@@ -256,12 +286,12 @@ pub fn Downloads() -> Element {
         if list.read().is_empty() {
             if seg() == 0 {
                 Empty { icon: Icon::Download, title: "No downloads yet".to_string(),
-                    body: "Tap ⋯ on a song from Jamendo, Audius or the Internet Archive and choose Download. Only songs their artists allow to be downloaded can be saved.".to_string() }
+                    body: "Tap ⋯ on a song and choose Download, where the artist allows it.".to_string() }
             } else {
-                Empty { icon: Icon::Phone, title: "No music files found".to_string(), body: "Copy music to your Music folder, then rescan from Library.".to_string() }
+                Empty { icon: Icon::Phone, title: "No music files found".to_string(), body: "Copy music to your Music folder, then rescan.".to_string() }
             }
         } else {
-            VirtualTrackList { tracks: list, scroll: scroll, offset: 330.0 }
+            VirtualTrackList { tracks: list, scroll: scroll, offset: 260.0 }
         }
     }
 }

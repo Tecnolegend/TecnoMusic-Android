@@ -57,7 +57,7 @@ fn parse(v: &serde_json::Value, keys: &Keys) -> Option<Track> {
     t.artist = s(&v["user"], "name");
     t.album = v["album_backlink"]["playlist_name"]
         .as_str()
-        .unwrap_or("Audius")
+        .unwrap_or("")
         .to_string();
     t.duration_ms = v["duration"].as_u64().unwrap_or(0) as u32 * 1000;
     t.source = Source::Online;
@@ -69,8 +69,15 @@ fn parse(v: &serde_json::Value, keys: &Keys) -> Option<Track> {
     t.download_url = t
         .download_allowed
         .then(|| format!("{BASE}/tracks/{id}/download?app_name={APP}{}", auth(keys)));
-    let genre = s(v, "genre");
-    t.genre = (!genre.is_empty()).then_some(genre);
+    // Genre, mood and the uploader's tags, comma separated, for the taste engine.
+    let tags: Vec<String> = [s(v, "genre"), s(v, "mood")]
+        .into_iter()
+        .chain(s(v, "tags").split(',').map(|x| x.trim().to_string()))
+        .filter(|x| !x.is_empty())
+        .take(8)
+        .collect();
+    t.genre = (!tags.is_empty()).then(|| tags.join(","));
+    t.popularity = v["play_count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
     t.art_hues = Track::hues_for(&t.id);
     Some(t)
 }

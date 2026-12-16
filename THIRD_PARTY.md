@@ -27,8 +27,20 @@ report (`cargo about`) and a `cargo deny` licence gate are planned.
 | AndroidX appcompat, core, activity, webkit | 1.7.1 / 1.16.0 / 1.10.1 / 1.13.0 | Apache-2.0 | Android shell (Kotlin) |
 | [Inter](https://github.com/rsms/inter) font | 4.1 | SIL OFL 1.1 (`crates/tecno-ui/assets/Inter-LICENSE.txt`) | UI typeface, bundled (no network fetch) |
 
-Music from Jamendo, Audius and the Internet Archive is shown with its artist and licence;
-downloads are offered only where the provider marks a track downloadable.
+Music from Jamendo, Audius and the Internet Archive is shown with its artist and licence
+(in each song's info sheet and on the in-app "Licences and credits" page); downloads are
+offered only where the provider marks a track downloadable.
+
+### Online services (official, documented, free APIs)
+
+| Service | Terms | Use |
+|---|---|---|
+| [Jamendo API](https://developer.jamendo.com) | Jamendo API terms; songs under their own CC licences | Catalogue, streaming, permitted downloads (app key from build secrets) |
+| [Audius API](https://docs.audius.org) | Audius API terms | Catalogue, streaming, permitted downloads |
+| [Internet Archive](https://archive.org/advancedsearch.php) | Per-item licences (netlabels collection, CC and public domain) | Catalogue, streaming |
+| [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) | Core data CC0; 1 request/s, identifying User-Agent | Fixing names, albums and genres of untagged local files |
+| [Cover Art Archive](https://coverartarchive.org) | Per-image terms | Album artwork for local files that have none |
+| [LRCLIB](https://lrclib.net/docs) | Free, no key | Synced and plain lyrics (cached on the device) |
 
 ## Build tooling only (not shipped)
 

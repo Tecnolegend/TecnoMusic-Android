@@ -38,14 +38,20 @@ fn items(q: &str, sort: &str, rows: usize) -> NetResult<Vec<(String, String, Str
 }
 
 pub fn search(q: &str, limit: usize) -> NetResult<Vec<Track>> {
-    let found = items(&format!("({q}) AND {LICENSED}"), "", limit.min(15))?;
+    // Curated netlabel releases only: the open community upload area is full of
+    // mislabelled commercial uploads ("public domain" rips).
+    let found = items(
+        &format!("({q}) AND collection:(netlabels) AND {LICENSED}"),
+        "",
+        limit.min(15),
+    )?;
     Ok(resolve(found))
 }
 
 pub fn popular(genre: Option<&str>, limit: usize) -> NetResult<Vec<Track>> {
     let q = match genre {
         Some(g) => {
-            format!("subject:({g}) AND collection:(netlabels OR opensource_audio) AND {LICENSED}")
+            format!("subject:({g}) AND collection:(netlabels) AND {LICENSED}")
         }
         None => format!("collection:(netlabels) AND {LICENSED}"),
     };

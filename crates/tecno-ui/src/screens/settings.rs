@@ -1,10 +1,9 @@
 use dioxus::prelude::*;
-use tecno_core::Provider;
 
 use crate::components::Switch;
 use crate::icons::{Ico, Icon};
 use crate::screens::library::rescan;
-use crate::state::{Sheet, core, platform, use_app};
+use crate::state::{Sheet, View, core, platform, use_app};
 
 pub const ACCENTS: [(&str, &str); 6] = [
     ("Crimson", "#E5171F"),
@@ -31,23 +30,23 @@ pub fn Settings() -> Element {
             .collect::<Vec<_>>()
             .join(" · ")
     };
-    let mut jamendo = use_signal(|| s.jamendo_client_id.clone());
-    let mut audius = use_signal(|| s.audius_api_key.clone());
+    let clips = core().lib.clip_count();
+    let clips_label = if clips == 0 {
+        "Sound effects and voice notes stay hidden.".to_string()
+    } else {
+        format!("{clips} sound effects and voice notes hidden")
+    };
     rsx! {
         div { class: "settings",
             div { class: "group-title", "Playback" }
             div { class: "group glass",
-                div { class: "set",
-                    div { b { "Online mode" } small { "Off means Offline: no network at all. Only music on this device and your downloads." } }
-                    Switch { on: !s.offline, label: "Online mode", onchange: move |on: bool| { app.update_settings(|x| x.offline = !on); app.toast(if on { "Back online" } else { "Offline: zero network requests" }); } }
-                }
                 div { class: "set",
                     div { b { "Crossfade" } small { if xf == 0 { "Off" } else { "{xf} s between songs" } } }
                     input { r#type: "range", min: "0", max: "12", value: "{xf}", aria_label: "Crossfade seconds",
                         oninput: move |e| { let v: u32 = e.value().parse().unwrap_or(0); app.update_settings(|x| x.crossfade_ms = v * 1000); } }
                 }
                 div { class: "set",
-                    div { b { "Gapless playback" } small { "Opens the next song early so albums play without gaps." } }
+                    div { b { "Gapless playback" } small { "No silence between songs." } }
                     Switch { on: s.gapless, label: "Gapless", onchange: move |on| app.update_settings(|x| x.gapless = on) }
                 }
                 button { class: "set", style: "width:100%;text-align:left", onclick: move |_| { let mut sh = app.sheet; sh.set(Some(Sheet::Equalizer)); },
@@ -64,7 +63,7 @@ pub fn Settings() -> Element {
             div { class: "group-title", "Look & feel" }
             div { class: "group glass",
                 div { class: "set",
-                    div { b { "Reduce effects" } small { "No live blur or drifting light. Turns on by itself for a session if frames drop." } }
+                    div { b { "Reduce effects" } small { "Less blur and motion, for older phones." } }
                     Switch { on: s.reduce_effects || (app.auto_reduce)(), label: "Reduce effects", onchange: move |on| {
                         let mut auto = app.auto_reduce;
                         auto.set(false);
@@ -72,7 +71,7 @@ pub fn Settings() -> Element {
                     } }
                 }
                 div { class: "set",
-                    div { b { "Accent" } small { "Red is the TecnoMusic default." } }
+                    div { b { "Accent colour" } }
                     div { class: "swatches",
                         for (name, hex) in ACCENTS {
                             button { key: "{name}", aria_label: "{name}", class: if s.accent == hex { "on" } else { "" }, style: "--c:{hex}",
@@ -81,12 +80,12 @@ pub fn Settings() -> Element {
                     }
                 }
                 div { class: "set",
-                    div { b { "Dynamic Island" } small { "Live pill at the top of the app: tap to expand, swipe to skip." } }
+                    div { b { "Dynamic Island" } small { "Tap to expand, swipe to skip." } }
                     Switch { on: s.island, label: "Dynamic Island", onchange: move |on| app.update_settings(|x| x.island = on) }
                 }
                 if android {
                     div { class: "set",
-                        div { b { "Island over other apps" } small { "Off by default. Shows the island while you use other apps. Needs “Display over other apps”." } }
+                        div { b { "Island over other apps" } small { "Keep the island on screen in other apps." } }
                         Switch { on: s.island_overlay, label: "Island over other apps", onchange: move |on: bool| {
                             if on && !platform().has_overlay_permission() {
                                 platform().request_overlay_permission();
@@ -96,35 +95,6 @@ pub fn Settings() -> Element {
                             platform().set_overlay_enabled(on);
                         } }
                     }
-                }
-            }
-
-            div { class: "group-title", "Online sources" }
-            div { class: "group glass",
-                for p in Provider::ALL {
-                    div { key: "{p.as_str()}", class: "set",
-                        div { b { "{p.label()}" } small { {match p {
-                            Provider::Jamendo => "Creative Commons music, official API. Downloads where artists allow.",
-                            Provider::Audius => "Independent artists, official API. Downloads only when the artist enables them.",
-                            Provider::InternetArchive => "Public-domain and Creative Commons recordings.",
-                        }} } }
-                        Switch { on: s.providers.contains(&p), label: "{p.label()}", onchange: move |on: bool| app.update_settings(|x| {
-                            x.providers.retain(|q| *q != p);
-                            if on { x.providers.push(p); }
-                        }) }
-                    }
-                }
-                div { class: "set col",
-                    div { b { "Jamendo client ID" } small { "Free from devportal.jamendo.com. Stored only on this device." } }
-                    input { r#type: "password", value: "{jamendo}", placeholder: "client_id", autocomplete: "off",
-                        oninput: move |e| jamendo.set(e.value()),
-                        onchange: move |_| { let v = jamendo(); app.update_settings(|x| x.jamendo_client_id = v.trim().to_string()); app.toast("Saved"); } }
-                }
-                div { class: "set col",
-                    div { b { "Audius API key (optional)" } small { "Audius works without one." } }
-                    input { r#type: "password", value: "{audius}", placeholder: "api_key", autocomplete: "off",
-                        oninput: move |e| audius.set(e.value()),
-                        onchange: move |_| { let v = audius(); app.update_settings(|x| x.audius_api_key = v.trim().to_string()); app.toast("Saved"); } }
                 }
             }
 
@@ -154,16 +124,30 @@ pub fn Settings() -> Element {
                     }
                 }
                 div { class: "set",
-                    div { b { "Clear cache" } small { "Removes temporary files. Downloads stay." } }
+                    div { b { "Show short clips" } small { "{clips_label}" } }
+                    Switch { on: s.show_clips, label: "Show short clips", onchange: move |on| app.update_settings(|x| x.show_clips = on) }
+                }
+                div { class: "set",
+                    div { b { "Clear cache" } small { "Downloads stay." } }
                     button { class: "btn ghost press", onclick: move |_| { core().clear_cache(); app.refresh_library(); app.toast("Cache cleared"); }, "Clear" }
+                }
+            }
+
+            div { class: "group-title", "You" }
+            div { class: "group glass",
+                button { class: "set", style: "width:100%;text-align:left", onclick: move |_| app.push(View::Stats),
+                    div { b { "Your listening" } small { "Minutes, top artists and your sound" } }
+                    Ico { icon: Icon::Chart }
+                }
+                button { class: "set", style: "width:100%;text-align:left", onclick: move |_| app.push(View::Credits),
+                    div { b { "Licences and credits" } }
+                    Ico { icon: Icon::Info }
                 }
             }
 
             div { class: "about",
                 img { src: "{crate::ASSETS}/logo-lockup.svg", alt: "TecnoMusic" }
-                "Version {tecno_core::VERSION} · {core().player.status().output}"
-                br {}
-                "Music from Jamendo, Audius and the Internet Archive is streamed through their official APIs under each track's licence. TecnoMusic never downloads a song its artist or provider has not allowed."
+                "Version {tecno_core::VERSION}"
                 br {}
                 "© 2026 Tecnolegend. All rights reserved."
             }

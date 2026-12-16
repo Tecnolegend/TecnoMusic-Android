@@ -5,20 +5,21 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::downloads::Downloads;
 use crate::library::Library;
 use crate::model::{Provider, Source, Track};
 use crate::net::Net;
-use crate::player::dsp::EqSettings;
+use crate::player::dsp::{Effects, EqSettings};
 use crate::player::{Command, PlayState, Player};
 use crate::providers::Keys;
 use crate::queue::Repeat;
 use crate::scanner::{self, ScanReport};
+use crate::taste::{self, Signal};
 
 /// Where things live. Platform shells fill this in.
 #[derive(Clone, Debug)]
@@ -42,10 +43,11 @@ impl Paths {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub offline: bool,
     pub crossfade_ms: u32,
     pub gapless: bool,
     pub eq: EqSettings,
+    /// Slowed + Reverb, Nightcore and friends.
+    pub effects: Effects,
     pub reduce_effects: bool,
     /// Accent colour (hex).
     pub accent: String,
@@ -53,9 +55,8 @@ pub struct Settings {
     pub island_overlay: bool,
     /// In-app Dynamic Island.
     pub island: bool,
-    pub providers: Vec<Provider>,
-    pub jamendo_client_id: String,
-    pub audius_api_key: String,
+    /// Show short clips and sound effects in the library.
+    pub show_clips: bool,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -66,17 +67,15 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            offline: false,
             crossfade_ms: 0,
             gapless: true,
             eq: EqSettings::default(),
+            effects: Effects::default(),
             reduce_effects: false,
             accent: "#E5171F".into(),
             island_overlay: false,
             island: true,
-            providers: Provider::ALL.to_vec(),
-            jamendo_client_id: String::new(),
-            audius_api_key: String::new(),
+            show_clips: false,
             volume: 1.0,
             shuffle: false,
             repeat: Repeat::Off,
@@ -104,6 +103,19 @@ pub struct Core {
     pub scan_progress: AtomicU64,
     /// Bumped when the library changes (scan finished, download, delete).
     pub library_version: AtomicU64,
+    /// Seed of the running radio; the queue is topped up while it is set.
+    radio: Mutex<Option<Track>>,
+    radio_busy: AtomicBool,
+    /// Sleep timer: pause at this instant (or at the end of the current song).
+    sleep: Mutex<Option<SleepTimer>>,
+    /// Remote covers already requested (see `local_artwork`).
+    art_fetching: Mutex<std::collections::HashSet<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SleepTimer {
+    At(Instant),
+    EndOfTrack,
 }
 
 impl Core {
@@ -117,12 +129,13 @@ impl Core {
             .setting("settings")
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        Net::set_offline(settings.offline);
+        lib.set_hide_clips(!settings.show_clips);
         let player = Player::start();
         player.set_volume(settings.volume);
         player.send(Command::Crossfade(settings.crossfade_ms));
         player.send(Command::Gapless(settings.gapless));
         player.send(Command::Eq(settings.eq.clone()));
+        player.send(Command::Effects(settings.effects));
         player.send(Command::Repeat(settings.repeat));
         let downloads = Downloads::start(Arc::clone(&lib), paths.downloads.clone(), paths.art());
         let core = Arc::new(Core {
@@ -134,9 +147,14 @@ impl Core {
             scanning: AtomicBool::new(false),
             scan_progress: AtomicU64::new(0),
             library_version: AtomicU64::new(0),
+            radio: Mutex::new(None),
+            radio_busy: AtomicBool::new(false),
+            sleep: Mutex::new(None),
+            art_fetching: Mutex::new(Default::default()),
         });
         core.restore_session();
         Core::spawn_monitor(Arc::downgrade(&core));
+        Core::spawn_metadata_worker(Arc::downgrade(&core));
         Ok(core)
     }
 
@@ -150,8 +168,9 @@ impl Core {
         let mut s = self.settings.write();
         let before = s.clone();
         f(&mut s);
-        if s.offline != before.offline {
-            Net::set_offline(s.offline);
+        if s.show_clips != before.show_clips {
+            self.lib.set_hide_clips(!s.show_clips);
+            self.library_version.fetch_add(1, Ordering::Relaxed);
         }
         if s.crossfade_ms != before.crossfade_ms {
             self.player.send(Command::Crossfade(s.crossfade_ms));
@@ -162,6 +181,9 @@ impl Core {
         if s.eq != before.eq {
             self.player.send(Command::Eq(s.eq.clone()));
         }
+        if s.effects != before.effects {
+            self.player.send(Command::Effects(s.effects));
+        }
         if s.volume != before.volume {
             self.player.set_volume(s.volume);
         }
@@ -169,33 +191,30 @@ impl Core {
             .set_setting("settings", &serde_json::to_string(&*s).unwrap_or_default());
     }
 
+    /// The app's own API keys (baked in at build time; users never enter keys).
     pub fn keys(&self) -> Keys {
-        let s = self.settings.read();
-        let build = Keys::from_build_env();
-        Keys {
-            jamendo_client_id: Some(s.jamendo_client_id.trim().to_string())
-                .filter(|k| !k.is_empty())
-                .or(build.jamendo_client_id),
-            audius_api_key: Some(s.audius_api_key.trim().to_string())
-                .filter(|k| !k.is_empty())
-                .or(build.audius_api_key),
-        }
+        Keys::from_build_env()
     }
 
-    /// Providers that are enabled and usable (Jamendo needs a client ID).
+    /// Catalogues that are usable with the keys this build has.
     pub fn active_providers(&self) -> Vec<Provider> {
         let keys = self.keys();
-        self.settings
-            .read()
-            .providers
-            .iter()
-            .copied()
+        Provider::ALL
+            .into_iter()
             .filter(|p| *p != Provider::Jamendo || keys.jamendo_client_id.is_some())
             .collect()
     }
 
     pub fn is_offline(&self) -> bool {
         Net::is_offline()
+    }
+
+    /// Connectivity reported by the platform shell (no manual switch).
+    pub fn set_network(&self, online: bool) {
+        if Net::is_offline() == online {
+            Net::set_offline(!online);
+            tracing::info!("network: {}", if online { "online" } else { "offline" });
+        }
     }
 
     // ------------------------------------------------------------ library --
@@ -259,6 +278,11 @@ impl Core {
     }
 
     pub fn play(&self, tracks: &[Track], start: usize) {
+        *self.radio.lock() = None;
+        self.play_list(tracks, start);
+    }
+
+    fn play_list(&self, tracks: &[Track], start: usize) {
         let start_id = tracks.get(start).map(|t| t.id.clone());
         let list: Vec<Track> = tracks.iter().filter_map(|t| self.playable(t)).collect();
         let start = start_id
@@ -299,6 +323,8 @@ impl Core {
 
     pub fn toggle_favourite(&self, t: &Track) -> bool {
         let on = self.lib.toggle_favourite(t);
+        let sig = if on { Signal::Like } else { Signal::Unlike };
+        self.lib.record_event(t, sig.kind(), sig.weight());
         self.library_version.fetch_add(1, Ordering::Relaxed);
         on
     }
@@ -312,14 +338,144 @@ impl Core {
         self.library_version.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Lyrics for the track, if any (local files and downloads only).
+    /// Lyrics for the track: an .lrc next to the file or embedded tags first,
+    /// then the online lyrics database (cached). Blocking; call off the UI thread.
     pub fn lyrics(&self, t: &Track) -> Vec<crate::lyrics::Line> {
-        if t.is_remote() {
-            return Vec::new();
+        if !t.is_remote()
+            && let Some(s) = scanner::lyrics_for(std::path::Path::new(&t.location))
+        {
+            return crate::lyrics::parse(&s);
         }
-        scanner::lyrics_for(std::path::Path::new(&t.location))
+        crate::meta::lyrics(t, &self.lib, &self.paths.cache.join("lyrics"))
             .map(|s| crate::lyrics::parse(&s))
             .unwrap_or_default()
+    }
+
+    /// A local file for the track's artwork: its own thumbnail, or for a
+    /// streamed song a cached copy of its cover (fetched in the background on
+    /// first use; `None` until it arrives). For the system media controls.
+    pub fn local_artwork(&self, t: &Track) -> Option<String> {
+        let a = t.artwork.as_deref()?;
+        if !a.starts_with("http") {
+            return Some(a.to_string());
+        }
+        let file = self
+            .paths
+            .art()
+            .join(format!("r-{:016x}.jpg", crate::model::fnv1a(a.as_bytes())));
+        if file.exists() {
+            return Some(file.to_string_lossy().to_string());
+        }
+        if !Net::is_offline() && self.art_fetching.lock().insert(a.to_string()) {
+            let url = a.to_string();
+            let _ = std::thread::Builder::new()
+                .name("tm-art".into())
+                .spawn(move || {
+                    if let Ok(bytes) = Net::get_bytes(&url, 4 * 1024 * 1024) {
+                        let _ = scanner::save_artwork(&bytes, &file);
+                    }
+                });
+        }
+        None
+    }
+
+    // -------------------------------------------------------------- taste --
+
+    /// "Not interested": never suggested again, and fewer songs like it.
+    pub fn hide(&self, t: &Track) {
+        self.lib
+            .record_event(t, Signal::Hide.kind(), Signal::Hide.weight());
+        self.library_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Instant, on-device part of Home.
+    pub fn local_feed(&self) -> taste::LocalFeed {
+        taste::local_feed(&self.lib)
+    }
+
+    /// Online "made for you" rows (blocking, network).
+    pub fn online_feed(&self) -> Vec<taste::Shelf> {
+        if Net::is_offline() {
+            return Vec::new();
+        }
+        taste::online_feed(&self.lib, &self.keys(), &self.active_providers())
+    }
+
+    /// Plays `seed` now and keeps the queue going with similar songs (blocking).
+    pub fn start_radio(&self, seed: &Track) -> usize {
+        let exclude = [seed.id.clone()].into_iter().collect();
+        let mut list = vec![seed.clone()];
+        list.extend(taste::radio(
+            &self.lib,
+            &self.keys(),
+            &self.active_providers(),
+            seed,
+            &exclude,
+            25,
+        ));
+        let n = list.len() - 1;
+        self.set_shuffle(false);
+        self.play_list(&list, 0);
+        *self.radio.lock() = Some(seed.clone());
+        n
+    }
+
+    pub fn radio_seed(&self) -> Option<Track> {
+        self.radio.lock().clone()
+    }
+
+    fn extend_radio(core: &Arc<Core>) {
+        if core.radio_busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let core = Arc::clone(core);
+        std::thread::spawn(move || {
+            if let Some(seed) = core.radio_seed() {
+                let queue = core.player.queue();
+                let exclude = queue.iter().map(|t| t.id.clone()).collect();
+                let more = taste::radio(
+                    &core.lib,
+                    &core.keys(),
+                    &core.active_providers(),
+                    queue.last().unwrap_or(&seed),
+                    &exclude,
+                    15,
+                );
+                if core.radio_seed().is_some() {
+                    for t in more.iter().filter_map(|t| core.playable(t)) {
+                        core.player.send(Command::Enqueue(t));
+                    }
+                }
+            }
+            core.radio_busy.store(false, Ordering::Release);
+        });
+    }
+
+    // -------------------------------------------------------- sleep timer --
+
+    /// Pause after `minutes` (with a gentle fade), at the end of the song
+    /// (`Some(0)`), or cancel (`None`).
+    pub fn set_sleep_timer(&self, minutes: Option<u32>) {
+        *self.sleep.lock() = match minutes {
+            None => None,
+            Some(0) => Some(SleepTimer::EndOfTrack),
+            Some(m) => Some(SleepTimer::At(
+                Instant::now() + Duration::from_secs(u64::from(m) * 60),
+            )),
+        };
+    }
+
+    /// Seconds left on the sleep timer (`Some(0)` = end of song).
+    pub fn sleep_timer(&self) -> Option<u64> {
+        match *self.sleep.lock() {
+            None => None,
+            Some(SleepTimer::EndOfTrack) => Some(0),
+            Some(SleepTimer::At(at)) => Some(
+                at.saturating_duration_since(Instant::now())
+                    .as_secs()
+                    .max(1),
+            ),
+        }
     }
 
     /// Bytes used by downloads, local music index and cache.
@@ -393,6 +549,50 @@ impl Core {
         }
     }
 
+    /// Turns how much of a song was heard into a taste signal.
+    fn judge(&self, t: &Track, pos: u64, dur: u64) {
+        let sig = if dur > 0 && pos * 10 >= dur * 8 {
+            Signal::Complete
+        } else if pos < 30_000 && (dur == 0 || pos * 2 < dur) {
+            Signal::Skip
+        } else {
+            Signal::Play
+        };
+        // A skip in the first second is usually "next" spamming: ignore it.
+        if sig == Signal::Skip && pos < 1_000 {
+            return;
+        }
+        self.lib.record_event(t, sig.kind(), sig.weight());
+        if pos > 30_000 {
+            self.lib.record_event(t, "listen", pos as f32 / 60_000.0);
+        }
+    }
+
+    /// Fills in missing artwork and names from the open music database, a few
+    /// songs at a time, while online.
+    fn spawn_metadata_worker(core: std::sync::Weak<Core>) {
+        let _ = std::thread::Builder::new()
+            .name("tm-meta".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(8));
+                loop {
+                    let Some(c) = core.upgrade() else { return };
+                    let mut wait = Duration::from_secs(60);
+                    if !Net::is_offline() && !c.is_scanning() {
+                        let n = crate::meta::fix_library(&c.lib, &c.paths.art(), 6);
+                        if n > 0 {
+                            c.library_version.fetch_add(1, Ordering::Relaxed);
+                            wait = Duration::from_secs(2);
+                        } else if !c.lib.needing_metadata(1).is_empty() {
+                            wait = Duration::from_secs(10);
+                        }
+                    }
+                    drop(c);
+                    std::thread::sleep(wait);
+                }
+            });
+    }
+
     /// Records play history and saves the session in the background.
     fn spawn_monitor(core: std::sync::Weak<Core>) {
         std::thread::Builder::new()
@@ -400,15 +600,62 @@ impl Core {
             .spawn(move || {
                 let mut last_started = 0;
                 let mut last_save = std::time::Instant::now();
+                // The song being heard, and how far it got: (track, max position, duration).
+                let mut heard: Option<(Track, u64, u64)> = None;
+                let mut fading: Option<(Instant, f32)> = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
                     let Some(core) = core.upgrade() else { return };
                     let st = core.player.status();
                     if st.started_seq != last_started {
                         last_started = st.started_seq;
+                        if let Some((t, pos, dur)) = heard.take() {
+                            core.judge(&t, pos, dur);
+                            if *core.sleep.lock() == Some(SleepTimer::EndOfTrack) {
+                                *core.sleep.lock() = None;
+                                core.player.send(Command::Pause);
+                            }
+                        }
                         if let Some(t) = &st.track {
                             core.lib.record_play(t);
                         }
+                    }
+                    if let Some(t) = &st.track {
+                        match &mut heard {
+                            Some((h, pos, dur)) if h.id == t.id => {
+                                *pos = (*pos).max(st.position_ms);
+                                *dur = st.duration_ms;
+                            }
+                            _ => heard = Some((t.clone(), st.position_ms, st.duration_ms)),
+                        }
+                        if t.duration_ms == 0 && st.duration_ms > 0 && !t.is_remote() {
+                            core.lib.set_duration(&t.id, st.duration_ms as u32);
+                        }
+                    }
+                    // Radio: keep a few songs ahead.
+                    if core.radio.lock().is_some()
+                        && st.queue_pos.map(|p| p + 4 >= st.queue_len).unwrap_or(false)
+                    {
+                        Core::extend_radio(&core);
+                    }
+                    // Sleep timer: fade out over the last 20 s, then pause.
+                    let timer = *core.sleep.lock();
+                    if let Some(SleepTimer::At(at)) = timer {
+                        let left = at.saturating_duration_since(Instant::now());
+                        if st.state != PlayState::Playing {
+                            // nothing to fade
+                        } else if left.is_zero() {
+                            core.player.send(Command::Pause);
+                            if let Some((_, v)) = fading.take() {
+                                core.player.set_volume(v);
+                            }
+                            *core.sleep.lock() = None;
+                        } else if left < Duration::from_secs(20) {
+                            let base = fading.get_or_insert((Instant::now(), st.volume)).1;
+                            core.player.set_volume(base * left.as_secs_f32() / 20.0);
+                        }
+                    } else if let Some((_, v)) = fading.take() {
+                        core.player.set_volume(v);
                     }
                     if last_save.elapsed() > Duration::from_secs(5)
                         && st.state != PlayState::Loading
@@ -458,14 +705,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         {
             let core = Core::open(paths(dir.path())).unwrap();
-            core.update_settings(|s| {
-                s.crossfade_ms = 4000;
-                s.offline = true;
-            });
+            core.update_settings(|s| s.crossfade_ms = 4000);
+            core.set_network(false);
             let mut online = Track::new("audius:x", "x", "https://example.invalid/x");
             online.source = Source::Online;
             assert!(core.playable(&online).is_none());
-            core.update_settings(|s| s.offline = false);
+            core.set_network(true);
         }
         let core = Core::open(paths(dir.path())).unwrap();
         assert_eq!(core.settings().crossfade_ms, 4000);
@@ -482,6 +727,8 @@ mod tests {
         let core = Core::open(paths(dir.path())).unwrap();
         let r = core.scan();
         assert_eq!(r.added_or_updated, 2);
+        // One-second test tones count as clips; show them for this test.
+        core.update_settings(|s| s.show_clips = true);
         let tracks = core.lib.tracks(None, crate::library::Sort::Title);
         core.play(&tracks, 0);
         // Wait until the second track is audible: proves decode, resample,

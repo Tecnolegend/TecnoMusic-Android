@@ -22,6 +22,7 @@ use screens::player::{FullPlayer, Island, MiniPlayer};
 use screens::search::Search;
 use screens::settings::Settings;
 use screens::sheets::Sheets;
+use screens::stats::{CreditsView, StatsView};
 pub use state::{AppState, Platform, init};
 use state::{Tab, View, core, platform};
 
@@ -114,6 +115,16 @@ pub fn App() -> Element {
             if *status.peek() != st {
                 status.set(st);
             }
+            let mut online = app.online;
+            let on = !core().is_offline();
+            if *online.peek() != on {
+                online.set(on);
+            }
+            let mut sleep = app.sleep_left;
+            let left = core().sleep_timer();
+            if *sleep.peek() != left {
+                sleep.set(left);
+            }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     });
@@ -171,8 +182,9 @@ pub fn App() -> Element {
             st.state != PlayState::Playing,
         )
     };
+    let scrolled = scroll_sig() > 8.0;
     let class = format!(
-        "app{}{}{}",
+        "app{}{}{}{}",
         if settings.reduce_effects || (app.auto_reduce)() {
             " reduce-effects"
         } else {
@@ -180,6 +192,7 @@ pub fn App() -> Element {
         },
         if player_open { " player-open" } else { "" },
         if paused { " is-paused" } else { "" },
+        if scrolled { " scrolled" } else { "" },
     );
     let screen_key = match &top {
         Some(v) => format!("v{}-{}", stack.len(), view_title(v)),
@@ -188,6 +201,8 @@ pub fn App() -> Element {
     use_effect(use_reactive!(|screen_key| {
         let _ = screen_key;
         scroll_sig.set(0.0);
+        // The screen element can be reused between views: start each at the top.
+        document::eval("document.querySelector('.screen')?.scrollTo(0, 0)");
     }));
 
     rsx! {
@@ -203,26 +218,30 @@ pub fn App() -> Element {
                     h1 { "{view_title(v)}" }
                 } else {
                     h1 { img { class: "logo", src: "{ASSETS}/logo-lockup.svg", alt: "TecnoMusic" } }
-                    button { class: "icon-btn press", aria_label: "Search", onclick: move |_| { let mut t = app.tab; t.set(Tab::Search); }, Ico { icon: Icon::Search } }
+                    if !(app.online)() { span { class: "offline-dot", "Offline" } }
+                    button { class: "icon-btn press", aria_label: "Your listening", onclick: move |_| app.push(View::Stats), Ico { icon: Icon::Chart } }
+                    button { class: "icon-btn press", aria_label: "Settings", onclick: move |_| app.push(View::Settings), Ico { icon: Icon::Gear } }
                 }
             }
 
             div { key: "{screen_key}", class: "screen", onscroll: move |e| scroll_sig.set(e.data().scroll_top()),
                 match top {
                     Some(View::Settings) => rsx! { Settings {} },
+                    Some(View::Downloads) => rsx! { Downloads {} },
+                    Some(View::Stats) => rsx! { StatsView {} },
+                    Some(View::Credits) => rsx! { CreditsView {} },
                     Some(v) => rsx! { Detail { view: v } },
                     None => match tab {
                         Tab::Home => rsx! { Home {} },
                         Tab::Search => rsx! { Search {} },
                         Tab::Library => rsx! { Library {} },
-                        Tab::Downloads => rsx! { Downloads {} },
                     },
                 }
             }
 
             if has_track { MiniPlayer {} }
             nav { class: "nav glass",
-                for (label, icon, t) in [("Home", Icon::Home, Tab::Home), ("Search", Icon::Search, Tab::Search), ("Library", Icon::Library, Tab::Library), ("Downloads", Icon::Download, Tab::Downloads)] {
+                for (label, icon, t) in [("Home", Icon::Home, Tab::Home), ("Search", Icon::Search, Tab::Search), ("Your Library", Icon::Library, Tab::Library)] {
                     button {
                         key: "{label}",
                         class: if tab == t && on_tab { "on" } else { "" },
@@ -275,12 +294,12 @@ fn Onboarding() -> Element {
         div { class: "onboard",
             img { src: "{ASSETS}/logo-lockup.svg", alt: "TecnoMusic" }
             div { class: "card-g glass",
-                h2 { "Your music, beautifully played." }
-                p { "Play the music on this device, and stream or download Creative Commons music from Jamendo, Audius and the Internet Archive. Switch to Offline any time: nothing touches the network." }
+                h2 { "All your music. One place." }
+                p { "Your songs, plus free music to stream and discover." }
                 div { style: "display:flex;gap:10px;flex-wrap:wrap",
                     if android && !platform().has_media_permission() {
                         button { class: "btn primary press", onclick: move |_| { platform().request_media_permission(); app.update_settings(|s| s.onboarded = true); }, "Allow music access" }
-                        button { class: "btn ghost press", onclick: move |_| app.update_settings(|s| s.onboarded = true), "Later" }
+                        button { class: "btn ghost press", onclick: move |_| app.update_settings(|s| s.onboarded = true), "Not now" }
                     } else {
                         button { class: "btn primary press", onclick: move |_| app.update_settings(|s| s.onboarded = true), "Get started" }
                     }

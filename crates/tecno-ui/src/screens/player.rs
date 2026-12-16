@@ -138,7 +138,7 @@ pub fn FullPlayer() -> Element {
     let Some(t) = st.track.clone() else {
         return rsx! { div { class: "player" } };
     };
-    let offline = app.settings.read().offline;
+    let offline = !(app.online)();
     let pos = dragging()
         .map(|f| (f * st.duration_ms as f64) as u64)
         .unwrap_or(st.position_ms);
@@ -152,20 +152,26 @@ pub fn FullPlayer() -> Element {
     let wash_img = art_url(t.artwork.as_deref(), offline);
     let t_fav = t.clone();
     let t_menu = t.clone();
-    let from = match st.queue_len {
-        0 | 1 => source_label(&t),
-        n => format!(
-            "{} · {} of {}",
-            source_label(&t),
-            st.queue_pos.unwrap_or(0) + 1,
-            n
+    let radio = core().radio_seed();
+    let (from_kind, from_name) = match &radio {
+        Some(seed) => ("Radio".to_string(), seed.title.clone()),
+        None => (
+            "Playing from".to_string(),
+            if t.album.is_empty() {
+                source_label(&t).to_string()
+            } else {
+                t.album.clone()
+            },
         ),
     };
-    let attribution = match (&t.licence, t.provider) {
-        (Some(l), Some(p)) => format!("{} · {l} · via {}", t.artist, p.label()),
-        (None, Some(p)) => format!("via {}", p.label()),
-        _ => t.album.clone(),
-    };
+    let licence = t
+        .licence
+        .as_deref()
+        .and_then(tecno_core::providers::licence_label)
+        .unwrap_or_default();
+    let fx_on = st.effects != Default::default();
+    let sleep_on = app.sleep_left.read().is_some();
+    let t_radio = t.clone();
     let duration = st.duration_ms;
     rsx! {
         div { class: if paused { "player paused" } else { "player" }, style: "--a:{t.art_hues.0};--b:{t.art_hues.1}", aria_hidden: "{!(app.player_open)()}",
@@ -176,7 +182,7 @@ pub fn FullPlayer() -> Element {
             }
             div { class: "ptop",
                 button { class: "icon-btn press", aria_label: "Close player", onclick: move |_| { let mut o = app.player_open; o.set(false); }, Ico { icon: Icon::Down } }
-                div { small { "{from}" } b { "{t.album}" } }
+                div { small { "{from_kind}" } b { "{from_name}" } }
                 button { class: "icon-btn press", aria_label: "More", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Track(t_menu.clone()))); }, Ico { icon: Icon::More } }
             }
             Art { artwork: t.artwork.clone(), hues: t.art_hues, class: "big-art".to_string() }
@@ -221,8 +227,13 @@ pub fn FullPlayer() -> Element {
             }
             div { class: "pfoot",
                 button { class: "icon-btn press", aria_label: "Lyrics", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Lyrics)); }, Ico { icon: Icon::Lyrics } }
-                div { class: "attr", "{attribution}" }
+                button { class: if fx_on { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Effects", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Effects)); }, Ico { icon: Icon::Sparkle } }
+                button { class: if radio.is_some() { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Start radio", onclick: move |_| app.start_radio(t_radio.clone()), Ico { icon: Icon::Radio } }
+                button { class: if sleep_on { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Sleep timer", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Sleep)); }, Ico { icon: Icon::Timer } }
                 button { class: "icon-btn press", aria_label: "Queue", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Queue)); }, Ico { icon: Icon::Queue } }
+            }
+            if !licence.is_empty() {
+                div { class: "attr", "{t.artist} · {licence}" }
             }
         }
     }
