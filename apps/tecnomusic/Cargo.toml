@@ -22,6 +22,7 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
+serde_json.workspace = true
 tecno-core.workspace = true
 tracing.workspace = true
 

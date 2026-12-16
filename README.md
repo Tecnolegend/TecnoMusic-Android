@@ -75,4 +75,6 @@ The original design preview is in `docs/design/` (`cargo xtask design`).
 
 Proprietary, all rights reserved (see [LICENSE](LICENSE)). Third-party components and their
 licences: [THIRD_PARTY.md](THIRD_PARTY.md). TecnoMusic only uses providers whose terms allow
-streaming and downloading; it does not scrape or rip any DRM- or ToS-protected service.
+streaming and downloading; it does not download or rip from any DRM- or
+ToS-protected service. YouTube Music search (personal use) uses an unofficial endpoint and
+plays only in the official, visible YouTube player: no downloading or background playback.

@@ -74,6 +74,27 @@ impl Net {
             .map_err(|e| NetError::Decode(e.to_string()))
     }
 
+    /// POST a JSON body and parse the JSON reply.
+    pub fn post_json(
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &serde_json::Value,
+    ) -> NetResult<serde_json::Value> {
+        let agent = Net::agent()?;
+        let mut req = agent.post(url);
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        let mut resp = req
+            .send_json(body)
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        resp.body_mut()
+            .with_config()
+            .limit(16 * 1024 * 1024)
+            .read_json::<serde_json::Value>()
+            .map_err(|e| NetError::Decode(e.to_string()))
+    }
+
     /// GET returning a streaming reader and the content length if known.
     pub fn get_reader(url: &str) -> NetResult<(Box<dyn Read + Send>, Option<u64>)> {
         Self::get_reader_from(url, 0)

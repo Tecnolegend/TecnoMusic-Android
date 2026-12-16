@@ -5843,6 +5843,7 @@ version = "0.3.0"
 dependencies = [
  "dioxus",
  "jni 0.21.1",
+ "serde_json",
  "tecno-core",
  "tecno-ui",
  "tracing",

@@ -15,6 +15,7 @@ pub mod queue;
 pub mod scanner;
 pub mod taste;
 pub mod testutil;
+pub mod ytmusic;
 
 pub use crate::core::{Core, Paths, Settings, background};
 pub use model::{Group, Playlist, Provider, Source, Track};

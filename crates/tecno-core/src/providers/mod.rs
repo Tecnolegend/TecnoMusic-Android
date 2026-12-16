@@ -1,6 +1,7 @@
 //! Online catalogues. Official, documented APIs only: Jamendo, Audius and the
 //! Internet Archive. No scraping, no unofficial APIs, no DRM-protected
-//! services. Every request goes through [`crate::net::Net`], so Offline mode
+//! services (YouTube Music search is separate, in [`crate::ytmusic`]: it
+//! yields no [`Track`], so nothing from it can be downloaded). Every request goes through [`crate::net::Net`], so Offline mode
 //! blocks them all.
 
 pub mod archive;

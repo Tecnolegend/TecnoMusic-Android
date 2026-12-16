@@ -21,6 +21,11 @@ pub trait Platform: Send + Sync {
     }
     /// Tell the shell the overlay setting changed.
     fn set_overlay_enabled(&self, _on: bool) {}
+    /// Play YouTube videos (`(id, title)`) in the official player, starting at
+    /// `index`. Returns false where there is no player.
+    fn play_youtube(&self, _videos: &[(String, String)], _index: usize) -> bool {
+        false
+    }
     /// Light haptic tick.
     fn haptic(&self) {}
     /// "android" or "windows".

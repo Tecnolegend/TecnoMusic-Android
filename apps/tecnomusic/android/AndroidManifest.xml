@@ -41,6 +41,12 @@
             </intent-filter>
         </activity>
 
+        <!-- YouTube Music results, in the official player. -->
+        <activity
+            android:name="com.tecnolegend.tecnomusic.YouTubeActivity"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:exported="false" />
+
         <service
             android:name="com.tecnolegend.tecnomusic.PlaybackService"
             android:exported="false"

@@ -1,11 +1,11 @@
 use dioxus::prelude::*;
 use tecno_core::providers::{self, GENRES};
-use tecno_core::{Track, background};
+use tecno_core::{Command, Track, background, ytmusic};
 
 use crate::components::{Art, Empty, TrackList};
 use crate::icons::{Ico, Icon};
 use crate::screens::home::open_genre;
-use crate::state::{Sheet, core, use_app};
+use crate::state::{Sheet, core, platform, use_app};
 
 #[component]
 pub fn Search() -> Element {
@@ -14,6 +14,7 @@ pub fn Search() -> Element {
     let mut local = use_signal(Vec::<Track>::new);
     let mut online = use_signal(Vec::<Track>::new);
     let mut stations = use_signal(Vec::<Track>::new);
+    let mut yt = use_signal(Vec::<ytmusic::Song>::new);
     let mut loading = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let mut seq = use_signal(|| 0u64);
@@ -28,6 +29,7 @@ pub fn Search() -> Element {
             local.set(Vec::new());
             online.set(Vec::new());
             stations.set(Vec::new());
+            yt.set(Vec::new());
             loading.set(false);
             return;
         }
@@ -43,6 +45,7 @@ pub fn Search() -> Element {
             local.set(if ranked.is_empty() { hits } else { ranked });
             online.set(Vec::new());
             stations.set(Vec::new());
+            yt.set(Vec::new());
             failed.set(false);
             if q2.len() < 2 || !*app.online.peek() {
                 loading.set(false);
@@ -57,22 +60,28 @@ pub fn Search() -> Element {
             let qq = q2.clone();
             let qr = q2.clone();
             let res = background(move || {
-                // Songs and live stations are searched side by side.
+                // Songs, live stations and YouTube Music are searched side by side.
                 std::thread::scope(|sc| {
                     let radio = sc.spawn(|| providers::radio::search(&qr, 6).unwrap_or_default());
+                    let videos = sc.spawn(|| ytmusic::search(&qr, 10).unwrap_or_default());
                     let songs = providers::search_all(&provs, &keys, &qq, 15);
-                    (songs, radio.join().unwrap_or_default())
+                    (
+                        songs,
+                        radio.join().unwrap_or_default(),
+                        videos.join().unwrap_or_default(),
+                    )
                 })
             })
             .await;
             if *seq.peek() != n {
                 return;
             }
-            let (res, found) = match res {
-                Some((songs, radio)) => (Some(songs), radio),
-                None => (None, Vec::new()),
+            let (res, found, videos) = match res {
+                Some((songs, radio, videos)) => (Some(songs), radio, videos),
+                None => (None, Vec::new(), Vec::new()),
             };
             stations.set(found);
+            yt.set(videos);
             if let Some((list, errs)) = res {
                 failed.set(list.is_empty() && !errs.is_empty());
                 // Songs already in the library are shown there.
@@ -173,15 +182,30 @@ pub fn Search() -> Element {
                     div { class: "sec", h3 { "Songs" } }
                     TrackList { tracks: songs }
                 }
+                if !yt.read().is_empty() {
+                    div { class: "sec", h3 { "YouTube Music" } }
+                    div { class: "rows",
+                        for (i, song) in yt.read().iter().cloned().enumerate() {
+                            button { key: "{song.video_id}-{i}", class: "row",
+                                onclick: move |_| play_youtube(app, &yt.peek(), i),
+                                div { class: "meta",
+                                    b { "{song.title}" }
+                                    small { span { "{song.detail}" } }
+                                }
+                                Ico { icon: Icon::Play }
+                            }
+                        }
+                    }
+                }
                 if !live.read().is_empty() {
                     div { class: "sec", h3 { "Live radio" } }
                     TrackList { tracks: live }
                 }
-                if songs.read().is_empty() && live.read().is_empty() && loading() {
+                if songs.read().is_empty() && live.read().is_empty() && yt.read().is_empty() && loading() {
                     div { class: "rows", for i in 0..5 { div { key: "{i}", class: "row skel-row", div { class: "art skeleton" } div { class: "meta", i { class: "skeleton" } i { class: "skeleton", style: "width:40%" } } } } }
                 }
             }
-            if !loading() && local.read().is_empty() && online.read().is_empty() && stations.read().is_empty() {
+            if !loading() && local.read().is_empty() && online.read().is_empty() && stations.read().is_empty() && yt.read().is_empty() {
                 Empty { icon: Icon::Search,
                     title: format!("No results for \u{201c}{}\u{201d}", q.trim()),
                     body: if failed() { "Online music couldn't be reached. Try again in a moment.".to_string() }
@@ -190,6 +214,18 @@ pub fn Search() -> Element {
             }
         }
         div { class: "foot-space" }
+    }
+}
+
+/// Hands the results to the YouTube player, silencing the app's own playback.
+fn play_youtube(app: crate::state::AppState, songs: &[ytmusic::Song], index: usize) {
+    let videos: Vec<(String, String)> = songs
+        .iter()
+        .map(|s| (s.video_id.clone(), s.title.clone()))
+        .collect();
+    core().player.send(Command::Pause);
+    if !platform().play_youtube(&videos, index) {
+        app.toast("YouTube playback works in the Android app only");
     }
 }
 

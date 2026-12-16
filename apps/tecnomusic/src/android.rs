@@ -213,6 +213,35 @@ pub fn start_bridge(core: Arc<Core>) {
         .expect("spawn android bridge");
 }
 
+/// `TecnoBridge.playYouTube(json, index)`: opens the player screen.
+fn open_youtube(videos: &[(String, String)], index: usize) -> bool {
+    let Some(b) = BRIDGE.get() else { return false };
+    let Ok(mut env) = b.vm.attach_current_thread_permanently() else {
+        return false;
+    };
+    let list: Vec<serde_json::Value> = videos
+        .iter()
+        .map(|(id, title)| serde_json::json!({ "id": id, "title": title }))
+        .collect();
+    let Ok(arg) = env.new_string(serde_json::Value::from(list).to_string()) else {
+        return false;
+    };
+    let class: &JClass = b.class.as_obj().into();
+    let res = env.call_static_method(
+        class,
+        "playYouTube",
+        "(Ljava/lang/String;I)V",
+        &[JValue::Object(&arg), JValue::Int(index as i32)],
+    );
+    let ok = res.is_ok();
+    if let Err(e) = res {
+        let _ = env.exception_clear();
+        tracing::warn!("TecnoBridge.playYouTube: {e}");
+    }
+    let _ = env.delete_local_ref(arg);
+    ok
+}
+
 /// `TecnoBridge.request(kind)`: permissions, overlay toggles, haptics.
 fn request(kind: &str) {
     let Some(b) = BRIDGE.get() else { return };
@@ -255,6 +284,9 @@ impl tecno_ui::Platform for AndroidPlatform {
     }
     fn set_overlay_enabled(&self, on: bool) {
         request(if on { "overlay_on" } else { "overlay_off" });
+    }
+    fn play_youtube(&self, videos: &[(String, String)], index: usize) -> bool {
+        open_youtube(videos, index)
     }
     fn haptic(&self) {
         request("haptic");
