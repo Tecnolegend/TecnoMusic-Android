@@ -66,9 +66,9 @@ jobs:
       - name: dioxus-cli, cargo-ndk
         run: cargo binstall -y dioxus-cli@${DX_VERSION} cargo-ndk@4.1.2
       - name: clippy (UI + Android app)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
-        run: cargo ndk -t arm64-v8a clippy -p tecnomusic -p tecno-ui --features tecnomusic/mobile -- -D warnings
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cargo ndk -t arm64-v8a clippy -p tecnomusic -p tecno-ui --features tecnomusic/mobile -- -D warnings
       - name: release signing (only when the keystore secret is set)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -82,10 +82,11 @@ jobs:
           echo "TECNO_SIGNING_PROPERTIES=$dir/signing.properties" >> "$GITHUB_ENV"
       - name: build APKs (per-ABI + universal; checks 16 KB alignment and signatures)
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
           TECNO_JAMENDO_CLIENT_ID: ${{ secrets.TECNO_JAMENDO_CLIENT_ID }}
           TECNO_AUDIUS_API_KEY: ${{ secrets.TECNO_AUDIUS_API_KEY }}
-        run: cargo xtask android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          cargo xtask android
       - uses: actions/upload-artifact@v4
         with:
           name: tecnomusic-apks
