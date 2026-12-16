@@ -563,6 +563,10 @@ impl Engine {
         if self.next.is_some() || (!self.gapless && self.crossfade_ms == 0) {
             return;
         }
+        // A live station has no end to prepare for.
+        if self.cur.as_ref().is_some_and(|c| c.track.is_live()) {
+            return;
+        }
         let rate = self.rate();
         let Some(cur) = &self.cur else { return };
         if cur.remaining_ms(rate) > PREOPEN_MS + self.crossfade_ms as u64 {

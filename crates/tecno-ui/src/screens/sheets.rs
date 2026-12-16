@@ -120,7 +120,8 @@ fn TrackMenu(track: Track) -> Element {
     let fav = app.favs.read().contains(&t.id);
     let offline = !(app.online)();
     let downloaded = t.source == Source::Downloaded || app.downloaded.read().contains(&t.id);
-    let can_download = t.source == Source::Online && t.download_allowed && !downloaded;
+    let can_download =
+        t.source == Source::Online && t.download_allowed && !downloaded && !t.is_live();
     let close = move || {
         let mut s = app.sheet;
         s.set(None);
@@ -145,8 +146,10 @@ fn TrackMenu(track: Track) -> Element {
                 div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
             }
             div { class: "body",
-                button { class: "menu-item", onclick: move |_| app.start_radio(r.clone()),
-                    Ico { icon: Icon::Radio } "Start radio" }
+                if !t.is_live() {
+                    button { class: "menu-item", onclick: move |_| app.start_radio(r.clone()),
+                        Ico { icon: Icon::Radio } "Start radio" }
+                }
                 button { class: "menu-item", onclick: move |_| { core().player.send(Command::PlayNext(core().playable(&a).unwrap_or(a.clone()))); close(); app.toast("Playing next"); },
                     Ico { icon: Icon::Next } "Play next" }
                 button { class: "menu-item", onclick: move |_| { core().player.send(Command::Enqueue(core().playable(&b).unwrap_or(b.clone()))); close(); app.toast("Added to queue"); },

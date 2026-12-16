@@ -38,6 +38,8 @@ pub struct TrackSource {
     skip_out: usize,
     eof: bool,
     flushed: bool,
+    /// Endless radio stream: no duration, cannot seek.
+    live: bool,
     pub duration_ms: u64,
 }
 
@@ -51,7 +53,10 @@ impl TrackSource {
         out_channels: usize,
         speed_permille: u32,
     ) -> anyhow::Result<Self> {
-        let source: Box<dyn MediaSource> = if track.is_remote() {
+        let live = track.is_live();
+        let source: Box<dyn MediaSource> = if live {
+            Box::new(crate::net::LiveSource::open(&track.location)?)
+        } else if track.is_remote() {
             Box::new(HttpSource::open(&track.location)?)
         } else {
             Box::new(File::open(&track.location)?)
@@ -60,6 +65,7 @@ impl TrackSource {
         if let Some(ext) = std::path::Path::new(track.location.split('?').next().unwrap_or(""))
             .extension()
             .and_then(|e| e.to_str())
+            .filter(|_| !live)
         {
             hint.with_extension(ext);
         }
@@ -127,7 +133,12 @@ impl TrackSource {
             skip_out,
             eof: false,
             flushed: false,
-            duration_ms: duration_ms.max(track.duration_ms as u64),
+            live,
+            duration_ms: if live {
+                0
+            } else {
+                duration_ms.max(track.duration_ms as u64)
+            },
         })
     }
 
@@ -299,6 +310,9 @@ impl TrackSource {
 
     /// Seeks to `ms`; returns the actual position in ms.
     pub fn seek(&mut self, ms: u64) -> u64 {
+        if self.live {
+            return 0;
+        }
         let time = Time::try_from_secs_f64(ms as f64 / 1000.0).unwrap_or_default();
         let res = self.format.seek(
             SeekMode::Accurate,
@@ -501,6 +515,22 @@ mod tests {
         assert!((47_000..=49_000).contains(&frames), "got {frames} frames");
         let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((0.45..0.55).contains(&peak), "peak {peak}");
+    }
+
+    #[test]
+    fn plays_a_live_stream_without_length_or_seeking() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("t.wav");
+        crate::testutil::write_sine_wav(&wav, 44_100, 2, 1.0, 440.0);
+        let url = serve_once(std::fs::read(&wav).unwrap());
+        let t = Track::new("radio:test", "Test FM", url);
+        assert!(t.is_live());
+        let mut src = TrackSource::open(&t, 48_000, 2, 1000).expect("open live stream");
+        assert_eq!(src.duration_ms, 0, "live streams have no duration");
+        assert_eq!(src.seek(5_000), 0, "live streams cannot seek");
+        let mut out = Vec::new();
+        while src.read(&mut out, 4096) > 0 {}
+        assert!(out.len() / 2 > 40_000, "decoded {} frames", out.len() / 2);
     }
 
     #[test]

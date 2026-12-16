@@ -196,6 +196,118 @@ impl HttpSource {
     }
 }
 
+/// Endless stream (radio): not seekable, read through a small bounded buffer
+/// so memory stays flat however long it plays.
+pub struct LiveSource {
+    shared: Arc<(Mutex<Live>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Live {
+    buf: std::collections::VecDeque<u8>,
+    done: bool,
+    error: Option<String>,
+    cancelled: bool,
+}
+
+const LIVE_CAP: usize = 256 * 1024;
+
+impl LiveSource {
+    pub fn open(url: &str) -> NetResult<Self> {
+        let (mut reader, _) = Net::get_reader(url)?;
+        let shared = Arc::new((Mutex::new(Live::default()), Condvar::new()));
+        let bg = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("tm-live".into())
+            .spawn(move || {
+                let mut chunk = vec![0u8; 16 * 1024];
+                loop {
+                    let n = match reader.read(&mut chunk) {
+                        Ok(0) => 0,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            let mut l = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                            l.error = Some(e.to_string());
+                            l.done = true;
+                            bg.1.notify_all();
+                            return;
+                        }
+                    };
+                    let mut l = bg.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if n == 0 || l.cancelled || Net::is_offline() {
+                        l.done = true;
+                        bg.1.notify_all();
+                        return;
+                    }
+                    // Backpressure: wait for the decoder to catch up.
+                    while l.buf.len() > LIVE_CAP && !l.cancelled {
+                        l =
+                            bg.1.wait_timeout(l, Duration::from_millis(200))
+                                .map(|(g, _)| g)
+                                .unwrap_or_else(|e| e.into_inner().0);
+                    }
+                    l.buf.extend(&chunk[..n]);
+                    bg.1.notify_all();
+                }
+            })
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        Ok(LiveSource { shared })
+    }
+}
+
+impl Drop for LiveSource {
+    fn drop(&mut self) {
+        if let Ok(mut l) = self.shared.0.lock() {
+            l.cancelled = true;
+        }
+        self.shared.1.notify_all();
+    }
+}
+
+impl Read for LiveSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let (lock, cv) = &*self.shared;
+        let mut l = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if !l.buf.is_empty() {
+                let n = out.len().min(l.buf.len());
+                for (o, b) in out.iter_mut().zip(l.buf.drain(..n)) {
+                    *o = b;
+                }
+                cv.notify_all();
+                return Ok(n);
+            }
+            if l.done {
+                return match l.error.take() {
+                    Some(e) => Err(io::Error::other(e)),
+                    None => Ok(0),
+                };
+            }
+            l = cv
+                .wait_timeout(l, Duration::from_secs(30))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+    }
+}
+
+impl Seek for LiveSource {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "live stream"))
+    }
+}
+
+impl MediaSource for LiveSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 impl Drop for HttpSource {
     fn drop(&mut self) {
         if let Ok(mut f) = self.shared.0.lock() {

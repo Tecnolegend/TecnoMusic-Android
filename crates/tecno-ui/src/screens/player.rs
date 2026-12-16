@@ -173,6 +173,7 @@ pub fn FullPlayer() -> Element {
     let sleep_on = app.sleep_left.read().is_some();
     let t_radio = t.clone();
     let duration = st.duration_ms;
+    let live = t.is_live();
     rsx! {
         div { class: if paused { "player paused" } else { "player" }, style: "--a:{t.art_hues.0};--b:{t.art_hues.1}", aria_hidden: "{!(app.player_open)()}",
             if let Some(u) = wash_img {
@@ -197,6 +198,9 @@ pub fn FullPlayer() -> Element {
                     Ico { icon: if fav { Icon::HeartFill } else { Icon::Heart } }
                 }
             }
+            if live {
+                div { class: "live-badge", i {} "LIVE" }
+            } else {
             div { class: "scrub", style: "--p:{p}",
                 div { class: "track", i {} }
                 div { class: "knob" }
@@ -210,6 +214,7 @@ pub fn FullPlayer() -> Element {
                 }
             }
             div { class: "times", span { "{fmt_ms(pos)}" } span { "-{fmt_ms(duration.saturating_sub(pos))}" } }
+            }
             div { class: "ctrls",
                 button { class: if st.shuffle { "icon-btn press small on" } else { "icon-btn press small" }, aria_label: "Shuffle",
                     onclick: move |_| { let on = !app.status.peek().shuffle; core().set_shuffle(on); app.toast(if on { "Shuffle on" } else { "Shuffle off" }); },
@@ -228,7 +233,9 @@ pub fn FullPlayer() -> Element {
             div { class: "pfoot",
                 button { class: "icon-btn press", aria_label: "Lyrics", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Lyrics)); }, Ico { icon: Icon::Lyrics } }
                 button { class: if fx_on { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Effects", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Effects)); }, Ico { icon: Icon::Sparkle } }
-                button { class: if radio.is_some() { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Start radio", onclick: move |_| app.start_radio(t_radio.clone()), Ico { icon: Icon::Radio } }
+                if !live {
+                    button { class: if radio.is_some() { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Start radio", onclick: move |_| app.start_radio(t_radio.clone()), Ico { icon: Icon::Radio } }
+                }
                 button { class: if sleep_on { "icon-btn press on" } else { "icon-btn press" }, aria_label: "Sleep timer", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Sleep)); }, Ico { icon: Icon::Timer } }
                 button { class: "icon-btn press", aria_label: "Queue", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Queue)); }, Ico { icon: Icon::Queue } }
             }

@@ -4,12 +4,12 @@
 
 A premium music player written in **Rust**: your local library with gapless playback, free
 and legally licensed music to stream and download from official open-catalogue APIs, a
-personal feed and song radio driven by an on-device taste engine, Slowed + Reverb /
+personal feed, live internet radio and song radio driven by an on-device taste engine, Slowed + Reverb /
 Nightcore effects, synced lyrics and a Dynamic Island now-playing pill. Android first
 (Android 11 → 17), then Windows (`tecnomusic-windows`, which reuses this repo's
 `tecno-core` and `tecno-ui`).
 
-> Status: **Android v0.2.0**. See [PROGRESS.md](PROGRESS.md).
+> Status: **Android v0.3.0**. See [PROGRESS.md](PROGRESS.md).
 
 API keys are never committed: put them in `.env` (git-ignored, see below) for local builds
 and in GitHub Actions secrets (`TECNO_JAMENDO_CLIENT_ID`, optional `TECNO_AUDIUS_API_KEY`)

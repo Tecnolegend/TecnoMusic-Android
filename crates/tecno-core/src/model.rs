@@ -100,6 +100,11 @@ pub struct Track {
 }
 
 impl Track {
+    /// A live radio station: endless, not seekable, no duration.
+    pub fn is_live(&self) -> bool {
+        self.id.starts_with("radio:")
+    }
+
     /// `m:ss` duration, the format every list in the UI shows.
     pub fn duration_label(&self) -> String {
         fmt_ms(self.duration_ms as u64)

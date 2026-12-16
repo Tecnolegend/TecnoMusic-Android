@@ -1,6 +1,22 @@
 # TecnoMusic (Android + shared engine): progress
 
-## Status: Android v0.2.0
+## Status: Android v0.3.0
+
+### v0.3.0: live radio, inside the app
+
+- **Live radio** plays right in the app: search shows a "Live radio" section next to songs,
+  and Search > Browse all > Live radio lists popular stations. Stations come from the open
+  Radio Browser directory (mirrors `de1` and `all`), keeping only MP3/AAC/OGG/FLAC streams
+  that passed their last check (HLS playlists are skipped).
+- Streams use a new `LiveSource` (bounded 256 KB buffer, backpressure, no length, no seek);
+  the player shows a pulsing **LIVE** badge instead of the scrubber, and hides Download and
+  Start radio for stations. Stations are never preloaded as the "next" track.
+- Playing a station sends the directory's click count (their popularity ranking).
+- Stations stay out of mixes, top artists and song-radio; the taste engine adds a
+  "Live radio for you" shelf on Home from your top styles.
+- Test: a local server streams a WAV with a `radio:` id through `TrackSource` (no duration,
+  no seeking, decodes to the end).
+
 
 ### v0.2.0: personal feed, smarter library, Spotify-class UI
 

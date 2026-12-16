@@ -6,6 +6,7 @@
 pub mod archive;
 pub mod audius;
 pub mod jamendo;
+pub mod radio;
 
 use crate::model::{Provider, Track};
 use crate::net::{NetError, NetResult};

@@ -13,6 +13,7 @@ pub fn Search() -> Element {
     let mut query = use_signal(String::new);
     let mut local = use_signal(Vec::<Track>::new);
     let mut online = use_signal(Vec::<Track>::new);
+    let mut stations = use_signal(Vec::<Track>::new);
     let mut loading = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let mut seq = use_signal(|| 0u64);
@@ -26,6 +27,7 @@ pub fn Search() -> Element {
         if q2.is_empty() {
             local.set(Vec::new());
             online.set(Vec::new());
+            stations.set(Vec::new());
             loading.set(false);
             return;
         }
@@ -40,6 +42,7 @@ pub fn Search() -> Element {
             let ranked = providers::rank(&q2, hits.clone());
             local.set(if ranked.is_empty() { hits } else { ranked });
             online.set(Vec::new());
+            stations.set(Vec::new());
             failed.set(false);
             if q2.len() < 2 || !*app.online.peek() {
                 loading.set(false);
@@ -52,10 +55,24 @@ pub fn Search() -> Element {
             let keys = core().keys();
             let provs = core().active_providers();
             let qq = q2.clone();
-            let res = background(move || providers::search_all(&provs, &keys, &qq, 15)).await;
+            let qr = q2.clone();
+            let res = background(move || {
+                // Songs and live stations are searched side by side.
+                std::thread::scope(|sc| {
+                    let radio = sc.spawn(|| providers::radio::search(&qr, 6).unwrap_or_default());
+                    let songs = providers::search_all(&provs, &keys, &qq, 15);
+                    (songs, radio.join().unwrap_or_default())
+                })
+            })
+            .await;
             if *seq.peek() != n {
                 return;
             }
+            let (res, found) = match res {
+                Some((songs, radio)) => (Some(songs), radio),
+                None => (None, Vec::new()),
+            };
+            stations.set(found);
             if let Some((list, errs)) = res {
                 failed.set(list.is_empty() && !errs.is_empty());
                 // Songs already in the library are shown there.
@@ -100,6 +117,7 @@ pub fn Search() -> Element {
     };
     let songs = use_memo(move || online.read().clone());
     let in_lib = use_memo(move || local.read().clone());
+    let live = use_memo(move || stations.read().clone());
     rsx! {
         div { class: "hdr", h2 { "Search" } }
         label { class: "search",
@@ -135,6 +153,7 @@ pub fn Search() -> Element {
             if is_online {
                 div { class: "sec", h3 { "Browse all" } }
                 div { class: "moods",
+                    button { key: "live-radio", class: "mood press", style: "--a:#e22134;--b:#7a0c1c", onclick: move |_| open_live_radio(app), "Live radio" }
                     for (g, a, b) in GENRES {
                         button { key: "{g}", class: "mood press", style: "--a:{a};--b:{b}", onclick: move |_| open_genre(app, g), "{g}" }
                     }
@@ -153,11 +172,16 @@ pub fn Search() -> Element {
                 if !songs.read().is_empty() {
                     div { class: "sec", h3 { "Songs" } }
                     TrackList { tracks: songs }
-                } else if loading() {
+                }
+                if !live.read().is_empty() {
+                    div { class: "sec", h3 { "Live radio" } }
+                    TrackList { tracks: live }
+                }
+                if songs.read().is_empty() && live.read().is_empty() && loading() {
                     div { class: "rows", for i in 0..5 { div { key: "{i}", class: "row skel-row", div { class: "art skeleton" } div { class: "meta", i { class: "skeleton" } i { class: "skeleton", style: "width:40%" } } } } }
                 }
             }
-            if !loading() && local.read().is_empty() && online.read().is_empty() {
+            if !loading() && local.read().is_empty() && online.read().is_empty() && stations.read().is_empty() {
                 Empty { icon: Icon::Search,
                     title: format!("No results for \u{201c}{}\u{201d}", q.trim()),
                     body: if failed() { "Online music couldn't be reached. Try again in a moment.".to_string() }
@@ -167,6 +191,24 @@ pub fn Search() -> Element {
         }
         div { class: "foot-space" }
     }
+}
+
+/// Opens the list of popular live stations.
+fn open_live_radio(app: crate::state::AppState) {
+    spawn(async move {
+        if !*app.online.peek() {
+            app.toast("No connection");
+            return;
+        }
+        let list = background(|| providers::radio::popular(40).unwrap_or_default())
+            .await
+            .unwrap_or_default();
+        if list.is_empty() {
+            app.toast("Couldn't load live radio right now");
+        } else {
+            app.push(crate::state::View::Online("Live radio".to_string(), list));
+        }
+    });
 }
 
 /// The search box is uncontrolled (so fast typing never loses letters);
