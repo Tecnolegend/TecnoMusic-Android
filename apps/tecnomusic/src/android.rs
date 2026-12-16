@@ -11,6 +11,7 @@ use std::time::Duration;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::jboolean;
 use jni::{JNIEnv, JavaVM};
+use tecno_core::ytmusic::Song;
 use tecno_core::{Command, Core, Paths, PlayState};
 
 struct Bridge {
@@ -213,25 +214,42 @@ pub fn start_bridge(core: Arc<Core>) {
         .expect("spawn android bridge");
 }
 
+/// The app's logo, shown at the top of the YouTube player.
+const LOGO: &str = include_str!("../../../crates/tecno-ui/assets/logo-lockup.svg");
+
 /// `TecnoBridge.playYouTube(json, index)`: opens the player screen.
-fn open_youtube(videos: &[(String, String)], index: usize) -> bool {
+fn open_youtube(songs: &[Song], index: usize) -> bool {
     let Some(b) = BRIDGE.get() else { return false };
     let Ok(mut env) = b.vm.attach_current_thread_permanently() else {
         return false;
     };
-    let list: Vec<serde_json::Value> = videos
+    let list: Vec<serde_json::Value> = songs
         .iter()
-        .map(|(id, title)| serde_json::json!({ "id": id, "title": title }))
+        .map(|s| {
+            serde_json::json!({
+                "id": s.video_id,
+                "title": s.title,
+                "detail": s.detail,
+                "art": s.thumbnail,
+            })
+        })
         .collect();
     let Ok(arg) = env.new_string(serde_json::Value::from(list).to_string()) else {
+        return false;
+    };
+    let Ok(logo) = env.new_string(LOGO) else {
         return false;
     };
     let class: &JClass = b.class.as_obj().into();
     let res = env.call_static_method(
         class,
         "playYouTube",
-        "(Ljava/lang/String;I)V",
-        &[JValue::Object(&arg), JValue::Int(index as i32)],
+        "(Ljava/lang/String;ILjava/lang/String;)V",
+        &[
+            JValue::Object(&arg),
+            JValue::Int(index as i32),
+            JValue::Object(&logo),
+        ],
     );
     let ok = res.is_ok();
     if let Err(e) = res {
@@ -239,6 +257,7 @@ fn open_youtube(videos: &[(String, String)], index: usize) -> bool {
         tracing::warn!("TecnoBridge.playYouTube: {e}");
     }
     let _ = env.delete_local_ref(arg);
+    let _ = env.delete_local_ref(logo);
     ok
 }
 
@@ -285,8 +304,8 @@ impl tecno_ui::Platform for AndroidPlatform {
     fn set_overlay_enabled(&self, on: bool) {
         request(if on { "overlay_on" } else { "overlay_off" });
     }
-    fn play_youtube(&self, videos: &[(String, String)], index: usize) -> bool {
-        open_youtube(videos, index)
+    fn play_youtube(&self, songs: &[Song], index: usize) -> bool {
+        open_youtube(songs, index)
     }
     fn haptic(&self) {
         request("haptic");

@@ -21,6 +21,8 @@ pub struct Song {
     pub title: String,
     /// Artists, album and length as YouTube Music words them.
     pub detail: String,
+    /// Cover image URL.
+    pub thumbnail: Option<String>,
 }
 
 pub fn search(query: &str, limit: usize) -> NetResult<Vec<Song>> {
@@ -88,6 +90,24 @@ fn song(row: &Value) -> Option<Song> {
         video_id: video_id.to_string(),
         title,
         detail: column(1),
+        thumbnail: thumbnail(row),
+    })
+}
+
+/// The largest cover listed, asked for at player size.
+fn thumbnail(row: &Value) -> Option<String> {
+    let url = row
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")?
+        .as_array()?
+        .last()?["url"]
+        .as_str()?;
+    if !url.starts_with("https://") {
+        return None;
+    }
+    // Google's image host takes the size as a suffix: "=w120-h120-...".
+    Some(match url.split_once("=w") {
+        Some((base, _)) => format!("{base}=w544-h544-l90-rj"),
+        None => url.to_string(),
     })
 }
 
@@ -122,6 +142,10 @@ mod tests {
         let col = |runs: Value| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}});
         json!({"musicResponsiveListItemRenderer": {
             "playlistItemData": {"videoId": id},
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://img.example/a=w60-h60-l90-rj"},
+                {"url": "https://img.example/a=w120-h120-l90-rj"},
+            ]}}},
             "flexColumns": [
                 col(json!([{"text": title}])),
                 col(json!([{"text": "Artist"}, {"text": " \u{2022} "}, {"text": "3:05"}])),
@@ -144,6 +168,7 @@ mod tests {
                 video_id: "abc-_1".into(),
                 title: "One".into(),
                 detail: "Artist \u{2022} 3:05".into(),
+                thumbnail: Some("https://img.example/a=w544-h544-l90-rj".into()),
             }]
         );
     }

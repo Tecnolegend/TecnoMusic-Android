@@ -178,24 +178,25 @@ pub fn Search() -> Element {
                 TrackList { tracks: in_lib }
             }
             if is_online {
-                if !songs.read().is_empty() {
+                if !songs.read().is_empty() || !yt.read().is_empty() {
                     div { class: "sec", h3 { "Songs" } }
-                    TrackList { tracks: songs }
                 }
                 if !yt.read().is_empty() {
-                    div { class: "sec", h3 { "YouTube Music" } }
                     div { class: "rows",
                         for (i, song) in yt.read().iter().cloned().enumerate() {
-                            button { key: "{song.video_id}-{i}", class: "row",
+                            button { key: "{song.video_id}-{i}", class: "row press",
                                 onclick: move |_| play_youtube(app, &yt.peek(), i),
+                                Art { artwork: song.thumbnail.clone(), hues: (356, 330) }
                                 div { class: "meta",
                                     b { "{song.title}" }
                                     small { span { "{song.detail}" } }
                                 }
-                                Ico { icon: Icon::Play }
                             }
                         }
                     }
+                }
+                if !songs.read().is_empty() {
+                    TrackList { tracks: songs }
                 }
                 if !live.read().is_empty() {
                     div { class: "sec", h3 { "Live radio" } }
@@ -219,12 +220,8 @@ pub fn Search() -> Element {
 
 /// Hands the results to the YouTube player, silencing the app's own playback.
 fn play_youtube(app: crate::state::AppState, songs: &[ytmusic::Song], index: usize) {
-    let videos: Vec<(String, String)> = songs
-        .iter()
-        .map(|s| (s.video_id.clone(), s.title.clone()))
-        .collect();
     core().player.send(Command::Pause);
-    if !platform().play_youtube(&videos, index) {
+    if !platform().play_youtube(songs, index) {
         app.toast("YouTube playback works in the Android app only");
     }
 }

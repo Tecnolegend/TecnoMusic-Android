@@ -184,13 +184,14 @@ object TecnoBridge {
 
     /** Rust → Kotlin: open the YouTube player with these videos. */
     @JvmStatic
-    fun playYouTube(videos: String, index: Int) {
+    fun playYouTube(videos: String, index: Int, logo: String) {
         main.post {
             activity.get()?.let {
                 it.startActivity(
                     Intent(it, YouTubeActivity::class.java)
                         .putExtra(YouTubeActivity.VIDEOS, videos)
-                        .putExtra(YouTubeActivity.INDEX, index),
+                        .putExtra(YouTubeActivity.INDEX, index)
+                        .putExtra(YouTubeActivity.LOGO, logo),
                 )
             }
         }
