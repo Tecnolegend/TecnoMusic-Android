@@ -38,9 +38,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      # The runner image already has the Android SDK; use its sdkmanager directly
+      # (android-actions/setup-android fails on its licence step on this image).
       - name: SDK packages
-        run: sdkmanager "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}"
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDKM" --licenses > /dev/null
+          set -o pipefail
+          "$SDKM" "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}"
       - uses: cargo-bins/cargo-binstall@main
       - name: dioxus-cli
         run: cargo binstall -y dioxus-cli@${DX_VERSION}
