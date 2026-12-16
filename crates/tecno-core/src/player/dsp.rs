@@ -168,9 +168,236 @@ pub fn crossfade_gains(t: f32) -> (f32, f32) {
     (t.cos(), t.sin())
 }
 
+/// Playback effects: speed (pitch follows, like a turntable) and reverb.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    /// 0.5..=1.5; 1.0 is normal.
+    pub speed: f32,
+    /// Reverb mix, 0..=1.
+    pub reverb: f32,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Effects {
+            speed: 1.0,
+            reverb: 0.0,
+        }
+    }
+}
+
+impl Effects {
+    /// Speed in thousandths, clamped (1000 = normal).
+    pub fn speed_permille(&self) -> u32 {
+        (self.speed.clamp(0.5, 1.5) * 1000.0).round() as u32
+    }
+}
+
+/// Named effect presets shown in the player.
+pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
+    (
+        "Off",
+        Effects {
+            speed: 1.0,
+            reverb: 0.0,
+        },
+    ),
+    (
+        "Slowed + Reverb",
+        Effects {
+            speed: 0.85,
+            reverb: 0.38,
+        },
+    ),
+    (
+        "Nightcore",
+        Effects {
+            speed: 1.25,
+            reverb: 0.0,
+        },
+    ),
+    (
+        "Sped up",
+        Effects {
+            speed: 1.12,
+            reverb: 0.0,
+        },
+    ),
+    (
+        "Concert hall",
+        Effects {
+            speed: 1.0,
+            reverb: 0.32,
+        },
+    ),
+    (
+        "Vaporwave",
+        Effects {
+            speed: 0.8,
+            reverb: 0.5,
+        },
+    ),
+];
+
+struct Comb {
+    buf: Vec<f32>,
+    idx: usize,
+    store: f32,
+}
+
+impl Comb {
+    fn new(len: usize) -> Self {
+        Comb {
+            buf: vec![0.0; len.max(1)],
+            idx: 0,
+            store: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, feedback: f32, damp: f32) -> f32 {
+        let y = self.buf[self.idx];
+        self.store = y * (1.0 - damp) + self.store * damp;
+        self.buf[self.idx] = x + self.store * feedback;
+        self.idx = (self.idx + 1) % self.buf.len();
+        y
+    }
+}
+
+struct Allpass {
+    buf: Vec<f32>,
+    idx: usize,
+}
+
+impl Allpass {
+    fn new(len: usize) -> Self {
+        Allpass {
+            buf: vec![0.0; len.max(1)],
+            idx: 0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let b = self.buf[self.idx];
+        self.buf[self.idx] = x + b * 0.5;
+        self.idx = (self.idx + 1) % self.buf.len();
+        b - x
+    }
+}
+
+/// Schroeder/Moorer reverb with the classic Freeverb tunings (public domain).
+pub struct Reverb {
+    channels: usize,
+    mix: f32,
+    combs: [Vec<Comb>; 2],
+    allpasses: [Vec<Allpass>; 2],
+}
+
+const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+const ALLPASSES: [usize; 4] = [556, 441, 341, 225];
+const SPREAD: usize = 23;
+
+impl Reverb {
+    pub fn new(rate: u32, channels: usize) -> Self {
+        let k = rate as f32 / 44_100.0;
+        let scale = |n: usize| (n as f32 * k) as usize;
+        let side = |spread: usize| {
+            (
+                COMBS.iter().map(|n| Comb::new(scale(n + spread))).collect(),
+                ALLPASSES
+                    .iter()
+                    .map(|n| Allpass::new(scale(n + spread)))
+                    .collect(),
+            )
+        };
+        let (cl, al) = side(0);
+        let (cr, ar) = side(SPREAD);
+        Reverb {
+            channels,
+            mix: 0.0,
+            combs: [cl, cr],
+            allpasses: [al, ar],
+        }
+    }
+
+    pub fn set_mix(&mut self, mix: f32) {
+        let mix = mix.clamp(0.0, 1.0);
+        if mix == 0.0 && self.mix > 0.0 {
+            self.reset();
+        }
+        self.mix = mix;
+    }
+
+    pub fn reset(&mut self) {
+        for side in self.combs.iter_mut() {
+            for c in side {
+                c.buf.fill(0.0);
+                c.store = 0.0;
+            }
+        }
+        for side in self.allpasses.iter_mut() {
+            for a in side {
+                a.buf.fill(0.0);
+            }
+        }
+    }
+
+    /// Processes interleaved samples in place.
+    pub fn process(&mut self, buf: &mut [f32]) {
+        if self.mix <= 0.0 || self.channels == 0 {
+            return;
+        }
+        let (feedback, damp) = (0.84 * 0.28 + 0.7, 0.25);
+        let wet = self.mix * 1.1;
+        let dry = 1.0 - self.mix * 0.35;
+        let ch = self.channels;
+        for frame in buf.chunks_exact_mut(ch) {
+            let l = frame[0];
+            let r = if ch > 1 { frame[1] } else { l };
+            let input = (l + r) * 0.015;
+            let mut out = [0.0f32; 2];
+            for (side, o) in out.iter_mut().enumerate() {
+                let mut acc = 0.0;
+                for c in self.combs[side].iter_mut() {
+                    acc += c.process(input, feedback, damp);
+                }
+                for a in self.allpasses[side].iter_mut() {
+                    acc = a.process(acc);
+                }
+                *o = acc;
+            }
+            frame[0] = l * dry + out[0] * wet;
+            if ch > 1 {
+                frame[1] = r * dry + out[1] * wet;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverb_adds_a_decaying_tail() {
+        let mut rv = Reverb::new(48_000, 2);
+        let mut buf = vec![0.0f32; 48_000 * 2];
+        buf[0] = 1.0;
+        buf[1] = 1.0;
+        let mut dry = buf.clone();
+        rv.process(&mut dry);
+        assert_eq!(dry, buf, "mix 0 is a bypass");
+        rv.set_mix(0.4);
+        rv.process(&mut buf);
+        let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>();
+        let early = energy(&buf[4_000..20_000]);
+        let late = energy(&buf[80_000..96_000]);
+        assert!(early > 1e-6, "tail present");
+        assert!(late < early, "tail decays");
+        assert!(buf.iter().all(|x| x.is_finite() && x.abs() < 2.0));
+    }
 
     #[test]
     fn flat_eq_is_transparent() {

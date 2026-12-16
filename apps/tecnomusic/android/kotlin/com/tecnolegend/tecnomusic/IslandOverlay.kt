@@ -237,7 +237,7 @@ object IslandOverlay {
                     BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 4 })
                 }.getOrNull()
             }
-            if (bmp != null) art.setImageBitmap(bmp) else art.setImageDrawable(null)
+            if (bmp != null) art.setImageBitmap(bmp) else art.setImageResource(R.drawable.tm_art_fallback)
         }
         updateProgress()
     }

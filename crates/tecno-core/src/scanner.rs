@@ -29,6 +29,26 @@ pub fn is_audio(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Folder names that hold recordings, voice notes or sound effects rather than music.
+const CLIP_DIRS: [&str; 16] = [
+    "sfx",
+    "sound effects",
+    "soundeffects",
+    "sounds",
+    "sound",
+    "effects",
+    "fx",
+    "voice notes",
+    "voice recorder",
+    "recordings",
+    "recorder",
+    "call recordings",
+    "callrecord",
+    "ui",
+    "game",
+    "games",
+];
+
 /// Scans `roots` into the library. `source` is Local for user folders and
 /// Downloaded for the app's own download folder. `progress` gets file counts.
 pub fn scan(
@@ -45,10 +65,19 @@ pub fn scan(
             .follow_links(true)
             .into_iter()
             .filter_entry(|e| {
-                // Skip hidden folders and Android's notification/ringtone dirs.
+                // Skip hidden folders, Android's notification/ringtone dirs,
+                // app data, and any folder marked with `.nomedia`.
                 let name = e.file_name().to_string_lossy();
-                !(name.starts_with('.') && e.depth() > 0)
-                    && !matches!(name.as_ref(), "Notifications" | "Ringtones" | "Alarms")
+                if e.depth() > 0 && name.starts_with('.') {
+                    return false;
+                }
+                if matches!(
+                    name.as_ref(),
+                    "Notifications" | "Ringtones" | "Alarms" | "Android"
+                ) {
+                    return false;
+                }
+                !(e.file_type().is_dir() && e.path().join(".nomedia").exists())
             })
             .flatten()
         {
@@ -72,9 +101,11 @@ pub fn scan(
             if lib.file_stamp(&loc) == Some((mtime, size)) {
                 continue;
             }
-            match read_track(path, art_dir, source) {
-                Some(t) => {
-                    if lib.upsert(&t, mtime, size).is_ok() {
+            match read_file(path, art_dir, source) {
+                Some(f) => {
+                    let clip = !f.tagged_as_music
+                        && is_clip(path.strip_prefix(root).unwrap_or(path), f.track.duration_ms);
+                    if lib.upsert_file(&f.track, mtime, size, clip).is_ok() {
                         report.added_or_updated += 1;
                     }
                 }
@@ -83,12 +114,91 @@ pub fn scan(
         }
     }
     report.removed = lib.prune_missing();
+    if source == Source::Local {
+        mark_sound_packs(lib);
+    }
     progress(report.seen);
     report
 }
 
+/// A short clip, recording or sound effect rather than a song. Files with real
+/// music tags (title and artist) are never clips.
+pub fn is_clip(rel_path: &Path, duration_ms: u32) -> bool {
+    if duration_ms > 0 && duration_ms < 30_000 {
+        return true;
+    }
+    let short = duration_ms > 0 && duration_ms < 120_000;
+    if !short {
+        return false;
+    }
+    let in_clip_dir = rel_path.parent().is_some_and(|dir| {
+        dir.components().any(|c| {
+            let n = c.as_os_str().to_string_lossy().to_lowercase();
+            CLIP_DIRS.contains(&n.as_str())
+                || n.contains("voice note")
+                || n.contains("whatsapp audio")
+        })
+    });
+    let stem = rel_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    // `cindervane_grumble2`, `dive_loop`, `ui_click_03`: identifiers, not song names.
+    let identifier = !stem.contains(' ')
+        && stem.contains('_')
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let voice_note =
+        stem.starts_with("PTT-") || stem.starts_with("AUD-") || stem.starts_with("Recording");
+    in_clip_dir || voice_note || (identifier && duration_ms < 90_000)
+}
+
+/// A folder where most files are a few seconds long is a sound pack (game
+/// assets, sample packs): every short file in it is a clip.
+fn mark_sound_packs(lib: &Library) {
+    use std::collections::HashMap;
+    let files = lib.local_files();
+    let mut dirs: HashMap<&Path, (usize, usize)> = HashMap::new();
+    for (_, loc, dur, _) in &files {
+        let Some(dir) = Path::new(loc).parent() else {
+            continue;
+        };
+        let e = dirs.entry(dir).or_default();
+        e.0 += 1;
+        if *dur > 0 && *dur < 20_000 {
+            e.1 += 1;
+        }
+    }
+    for (id, loc, dur, clip) in &files {
+        if *clip || *dur == 0 || *dur >= 120_000 {
+            continue;
+        }
+        let Some(dir) = Path::new(loc).parent() else {
+            continue;
+        };
+        if let Some(&(n, short)) = dirs.get(dir)
+            && n >= 6
+            && short * 2 >= n
+        {
+            lib.set_clip(id, true);
+        }
+    }
+}
+
+/// One scanned file.
+pub struct ScannedFile {
+    pub track: Track,
+    /// Has a real title and artist in its tags.
+    pub tagged_as_music: bool,
+}
+
 /// Reads one file's tags into a Track (title falls back to the file name).
 pub fn read_track(path: &Path, art_dir: &Path, source: Source) -> Option<Track> {
+    read_file(path, art_dir, source).map(|f| f.track)
+}
+
+pub fn read_file(path: &Path, art_dir: &Path, source: Source) -> Option<ScannedFile> {
     let loc = path.to_string_lossy().to_string();
     let id = format!(
         "{}:{:016x}",
@@ -103,53 +213,200 @@ pub fn read_track(path: &Path, art_dir: &Path, source: Source) -> Option<Track> 
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let mut t = Track::new(id, stem, loc);
+    let (name_artist, name_title) = parse_file_name(&stem);
+    let mut t = Track::new(id, name_title, loc);
     t.source = source;
-    let tagged = match lofty::read_from_path(path) {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::debug!("tags unreadable for {}: {e}", path.display());
-            // Still playable: index by file name.
-            return Some(t);
-        }
-    };
-    t.duration_ms = tagged.properties().duration().as_millis() as u32;
-    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-        if let Some(v) = tag.title().filter(|v| !v.trim().is_empty()) {
-            t.title = v.trim().to_string();
-        }
-        t.artist = tag
-            .artist()
-            .or_else(|| tag.get_string(ItemKey::AlbumArtist).map(Into::into))
-            .map(|v| v.trim().to_string())
-            .unwrap_or_default();
-        t.album = tag
-            .album()
-            .map(|v| v.trim().to_string())
-            .unwrap_or_default();
-        t.genre = tag.genre().map(|v| v.to_string());
-        t.track_no = tag.track();
-        t.year = tag.date().map(|d| d.year as u32);
-        if let Some(lic) = tag.get_string(ItemKey::License) {
-            t.licence = Some(lic.to_string());
-        }
-        if let Some(pic) = tag.pictures().first() {
-            let key = if t.album.is_empty() {
-                t.id.clone()
-            } else {
-                format!("{}|{}", t.artist, t.album)
-            };
-            let file = art_dir.join(format!("{:016x}.jpg", fnv1a(key.as_bytes())));
-            if file.exists() || save_artwork(pic.data(), &file) {
-                t.artwork = Some(file.to_string_lossy().to_string());
+    let mut picture: Option<Vec<u8>> = None;
+    let mut tag_title = None;
+    let mut tag_artist = None;
+    match lofty::read_from_path(path) {
+        Ok(tagged) => {
+            t.duration_ms = tagged.properties().duration().as_millis() as u32;
+            if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+                tag_title = tag
+                    .title()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+                tag_artist = tag
+                    .artist()
+                    .or_else(|| tag.get_string(ItemKey::AlbumArtist).map(Into::into))
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+                t.album = tag
+                    .album()
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
+                t.genre = tag
+                    .genre()
+                    .map(|v| v.to_string())
+                    .filter(|v| !v.trim().is_empty());
+                t.track_no = tag.track();
+                t.year = tag.date().map(|d| d.year as u32);
+                if let Some(lic) = tag.get_string(ItemKey::License) {
+                    t.licence = Some(lic.to_string());
+                }
+                picture = tag.pictures().first().map(|p| p.data().to_vec());
             }
         }
+        Err(e) => tracing::debug!("tags unreadable for {}: {e}", path.display()),
     }
-    if t.artist.is_empty() {
-        t.artist = "Unknown artist".into();
+    // The tag reader failed or found no duration: ask the demuxer.
+    if (t.duration_ms == 0 || (tag_title.is_none() && picture.is_none()))
+        && let Some(p) = crate::player::source::probe_file(path)
+    {
+        if t.duration_ms == 0 {
+            t.duration_ms = p.duration_ms.min(u32::MAX as u64) as u32;
+        }
+        tag_title = tag_title.or(p.title.filter(|v| !v.trim().is_empty()));
+        tag_artist = tag_artist.or(p.artist.filter(|v| !v.trim().is_empty()));
+        if t.album.is_empty() {
+            t.album = p.album.unwrap_or_default();
+        }
+        t.genre = t.genre.take().or(p.genre);
+        picture = picture.or(p.picture);
+    }
+    let tagged_as_music = tag_title.is_some() && tag_artist.is_some();
+    if let Some(v) = tag_title {
+        t.title = clean_title(&v);
+    }
+    t.artist = tag_artist
+        .or(name_artist)
+        .unwrap_or_else(|| "Unknown artist".into());
+    if let Some(data) = picture {
+        let key = if t.album.is_empty() {
+            t.id.clone()
+        } else {
+            format!("{}|{}", t.artist, t.album)
+        };
+        let file = art_dir.join(format!("{:016x}.jpg", fnv1a(key.as_bytes())));
+        if file.exists() || save_artwork(&data, &file) {
+            t.artwork = Some(file.to_string_lossy().to_string());
+        }
     }
     t.art_hues = Track::hues_for(if t.album.is_empty() { &t.id } else { &t.album });
-    Some(t)
+    Some(ScannedFile {
+        track: t,
+        tagged_as_music,
+    })
+}
+
+/// Words downloaders and video uploads add to names; never part of the song title.
+const JUNK: [&str; 26] = [
+    "official music video",
+    "official lyric video",
+    "official video",
+    "official audio",
+    "lyric video",
+    "lyrical video",
+    "lyrics video",
+    "with lyrics",
+    "lyrics",
+    "lyric",
+    "visualizer",
+    "visualiser",
+    "audio",
+    "video",
+    "hd",
+    "hq",
+    "4k",
+    "mv",
+    "320kbps",
+    "320 kbps",
+    "128kbps",
+    "320k",
+    "128k",
+    "mp3",
+    "full song",
+    "full audio",
+];
+
+/// Removes downloader junk: `(Official Video)`, `[Lyrics]`, `y2mate.com - `,
+/// trailing `Lyrics`, doubled spaces.
+pub fn clean_title(raw: &str) -> String {
+    let s = strip_sites(&raw.replace('_', " "));
+    // Bracketed junk.
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(open) = rest.find(['(', '[']) {
+        let close_ch = if rest.as_bytes()[open] == b'(' {
+            ')'
+        } else {
+            ']'
+        };
+        let Some(close) = rest[open..].find(close_ch).map(|c| c + open) else {
+            break;
+        };
+        let inner = rest[open + 1..close].trim().to_lowercase();
+        out.push_str(&rest[..open]);
+        if !JUNK
+            .iter()
+            .any(|j| inner == *j || inner.trim_end_matches(" version") == *j)
+            && !inner.contains(".com")
+        {
+            out.push_str(&rest[open..=close]);
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    // Trailing bare junk words ("Sahiba Lyrics").
+    let mut t = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    loop {
+        let lower = t.to_lowercase();
+        let Some(j) = JUNK.iter().find(|j| lower.ends_with(&format!(" {j}"))) else {
+            break;
+        };
+        t.truncate(t.len() - j.len() - 1);
+    }
+    t.trim_matches(|c: char| c == '-' || c == '|' || c.is_whitespace())
+        .to_string()
+}
+
+/// Removes downloader site names such as "y2mate.com - " or "(SpotiDownloader.com)".
+fn strip_sites(raw: &str) -> String {
+    let mut s = raw.to_string();
+    for site in [
+        "y2mate.com",
+        "spotidownloader.com",
+        "spotifydown.com",
+        "savefrom.net",
+        "ytmp3.cc",
+        "mp3juices",
+    ] {
+        if let Some(i) = s.to_lowercase().find(site) {
+            s = format!("{}{}", &s[..i], &s[i + site.len()..]);
+            s = s.trim_start_matches([' ', '-', '_', '|']).to_string();
+        }
+    }
+    s.replace("()", "").replace("[]", "")
+}
+
+/// `Artist - Title (Official Video)` -> (Some(artist), title). `Title Lyrics - Artist`
+/// (the lyric-channel pattern) is swapped round.
+pub fn parse_file_name(stem: &str) -> (Option<String>, String) {
+    let stripped = strip_sites(stem.trim());
+    let stem = stripped.trim();
+    for sep in [" - ", " – ", " — ", " | ", " -- "] {
+        if let Some((left, right)) = stem.split_once(sep) {
+            let (l, r) = (clean_title(left), clean_title(right));
+            if l.is_empty() || r.is_empty() {
+                continue;
+            }
+            let left_lower = left.to_lowercase();
+            if left_lower.contains("lyric") && !right.to_lowercase().contains("lyric") {
+                return (Some(r), l);
+            }
+            return (Some(l), r);
+        }
+    }
+    let title = clean_title(stem);
+    (
+        None,
+        if title.is_empty() {
+            stem.to_string()
+        } else {
+            title
+        },
+    )
 }
 
 /// Decodes embedded art and stores a 512 px JPEG thumbnail.
@@ -183,6 +440,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_downloader_file_names() {
+        assert_eq!(
+            parse_file_name("Alok, Alan Walker - Headlights (feat. KIDDO) [Official Video]"),
+            (
+                Some("Alok, Alan Walker".into()),
+                "Headlights (feat. KIDDO)".into()
+            )
+        );
+        assert_eq!(
+            parse_file_name("Sahiba Lyrics - Aditya Rikhari"),
+            (Some("Aditya Rikhari".into()), "Sahiba".into())
+        );
+        assert_eq!(
+            parse_file_name("y2mate.com - FENOMENAL - Ultra Slowed"),
+            (Some("FENOMENAL".into()), "Ultra Slowed".into())
+        );
+        assert_eq!(parse_file_name("dive_loop"), (None, "dive loop".into()));
+        assert_eq!(
+            clean_title("NO BATIDÃO (Slowed + Reverb) (Lyrics)"),
+            "NO BATIDÃO (Slowed + Reverb)"
+        );
+    }
+
+    #[test]
+    fn detects_clips_and_sound_effects() {
+        let p = Path::new;
+        assert!(is_clip(p("game/cindervane_grumble1.ogg"), 1_000));
+        assert!(is_clip(p("Download/dive_loop.ogg"), 33_000));
+        assert!(is_clip(
+            p("Download/draconic_crucible_smelting.ogg"),
+            46_000
+        ));
+        assert!(is_clip(
+            p("WhatsApp/Media/WhatsApp Voice Notes/PTT-20261209.opus"),
+            40_000
+        ));
+        assert!(!is_clip(p("Music/Headlights.mp3"), 158_000));
+        assert!(!is_clip(p("Music/Short Interlude.mp3"), 75_000));
+        assert!(!is_clip(p("Music/unknown_length.mp3"), 0));
+    }
+
+    #[test]
+    fn sound_pack_folders_become_clips() {
+        let lib = Library::open_in_memory().unwrap();
+        for i in 0..8 {
+            let mut t = Track::new(
+                format!("local:{i}"),
+                format!("s{i}"),
+                format!("/pack/s {i}.ogg"),
+            );
+            t.duration_ms = if i < 6 { 2_000 } else { 60_000 };
+            lib.upsert(&t, 0, 0).unwrap();
+        }
+        let mut song = Track::new("local:song", "Song", "/music/Song.mp3");
+        song.duration_ms = 60_000;
+        lib.upsert(&song, 0, 0).unwrap();
+        mark_sound_packs(&lib);
+        assert_eq!(lib.count(None), 1, "only the real song stays visible");
+    }
+
+    #[test]
     fn recognises_audio_extensions() {
         assert!(is_audio(Path::new("/a/b.MP3")));
         assert!(is_audio(Path::new("x.flac")));
@@ -194,7 +512,7 @@ mod tests {
     fn scans_a_folder_and_skips_unchanged_files() {
         let dir = tempfile::tempdir().unwrap();
         let wav = dir.path().join("My Song.wav");
-        crate::testutil::write_sine_wav(&wav, 44_100, 1, 0.5, 440.0);
+        crate::testutil::write_sine_wav(&wav, 8_000, 1, 35.0, 440.0);
         std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
         let lib = Library::open_in_memory().unwrap();
         let art = dir.path().join("art");
@@ -208,7 +526,7 @@ mod tests {
         assert_eq!((r.seen, r.added_or_updated), (1, 1));
         let tracks = lib.tracks(None, Default::default());
         assert_eq!(tracks[0].title, "My Song");
-        assert!((450..=550).contains(&tracks[0].duration_ms));
+        assert!((34_500..=35_500).contains(&tracks[0].duration_ms));
         let r = scan(
             &lib,
             &[dir.path().to_path_buf()],

@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use tecno_core::player::dsp::{EQ_BANDS, EQ_PRESETS};
+use tecno_core::player::dsp::{EFFECT_PRESETS, EQ_BANDS, EQ_PRESETS};
 use tecno_core::{Command, Source, Track, background};
 
 use crate::components::{Art, Switch, source_label};
@@ -20,6 +20,9 @@ pub fn Sheets() -> Element {
                 Sheet::Track(t) => rsx! { TrackMenu { track: t } },
                 Sheet::AddToPlaylist(t) => rsx! { AddToPlaylist { track: t } },
                 Sheet::Equalizer => rsx! { EqSheet {} },
+                Sheet::Info(t) => rsx! { InfoSheet { track: t } },
+                Sheet::Sleep => rsx! { SleepSheet {} },
+                Sheet::Effects => rsx! { EffectsSheet {} },
             }
         }
         if let Some(d) = dialog {
@@ -98,7 +101,7 @@ fn LyricsSheet() -> Element {
             h5 { span { "Lyrics" } }
             div { class: if synced { "body lyrics" } else { "body lyrics plain" },
                 if lines.is_empty() {
-                    div { class: "empty", b { "No lyrics for this song" } "Add an .lrc file next to the song, or lyrics in its tags, and they'll appear here, synced when time-stamped." }
+                    div { class: "empty", b { "No lyrics yet" } "We couldn't find lyrics for this song." }
                 }
                 for (i, l) in lines.iter().enumerate() {
                     p { key: "{i}", id: "ly{i}", class: if Some(i) == now { "now" } else { "" },
@@ -115,7 +118,7 @@ fn TrackMenu(track: Track) -> Element {
     let app = use_app();
     let t = track.clone();
     let fav = app.favs.read().contains(&t.id);
-    let offline = app.settings.read().offline;
+    let offline = !(app.online)();
     let downloaded = t.source == Source::Downloaded || app.downloaded.read().contains(&t.id);
     let can_download = t.source == Source::Online && t.download_allowed && !downloaded;
     let close = move || {
@@ -132,14 +135,18 @@ fn TrackMenu(track: Track) -> Element {
         t.clone(),
         t.clone(),
     );
+    let (r, info, hide) = (t.clone(), t.clone(), t.clone());
+    let in_library = t.source != Source::Online;
     rsx! {
         div { class: "sheet glass",
             div { class: "grab" }
             div { class: "menu-head",
                 Art { artwork: t.artwork.clone(), hues: t.art_hues }
-                div { style: "min-width:0", b { "{t.title}" } small { "{t.artist} · {source_label(&t)}" } }
+                div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
             }
             div { class: "body",
+                button { class: "menu-item", onclick: move |_| app.start_radio(r.clone()),
+                    Ico { icon: Icon::Radio } "Start radio" }
                 button { class: "menu-item", onclick: move |_| { core().player.send(Command::PlayNext(core().playable(&a).unwrap_or(a.clone()))); close(); app.toast("Playing next"); },
                     Ico { icon: Icon::Next } "Play next" }
                 button { class: "menu-item", onclick: move |_| { core().player.send(Command::Enqueue(core().playable(&b).unwrap_or(b.clone()))); close(); app.toast("Added to queue"); },
@@ -158,14 +165,17 @@ fn TrackMenu(track: Track) -> Element {
                         },
                         Ico { icon: Icon::Download } "Download" small { "{e.licence.clone().unwrap_or_default()}" } }
                 }
-                if t.source == Source::Online && !t.download_allowed {
-                    div { class: "menu-item", style: "color:var(--text-3)", Ico { icon: Icon::Download } "Download not offered" small { "The artist hasn't allowed downloads" } }
-                }
-                if !t.album.is_empty() && t.source != Source::Online {
+                if !t.album.is_empty() && in_library {
                     button { class: "menu-item", onclick: move |_| app.push(View::Album(f.album.clone())), Ico { icon: Icon::Library } "Go to album" }
                 }
-                if !t.artist.is_empty() && t.source != Source::Online {
+                if !t.artist.is_empty() && in_library {
                     button { class: "menu-item", onclick: move |_| app.push(View::Artist(g.artist.clone())), Ico { icon: Icon::Search } "Go to artist" }
+                }
+                button { class: "menu-item", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Info(info.clone()))); },
+                    Ico { icon: Icon::Info } "Song info" }
+                if !in_library {
+                    button { class: "menu-item", onclick: move |_| { core().hide(&hide); close(); app.toast("Got it: fewer songs like this"); },
+                        Ico { icon: Icon::Ban } "Not interested" }
                 }
                 if t.source == Source::Downloaded {
                     button { class: "menu-item danger", onclick: move |_| { core().delete_download(&h); app.refresh_library(); close(); app.toast("Download removed"); },
@@ -292,5 +302,117 @@ fn EqSheet() -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+fn InfoSheet(track: Track) -> Element {
+    let t = track;
+    let tags = tecno_core::taste::tags(&t);
+    let licence = t
+        .licence
+        .as_deref()
+        .and_then(tecno_core::providers::licence_label);
+    let catalogue = t.provider.map(|p| p.label());
+    rsx! {
+        div { class: "sheet glass",
+            div { class: "grab" }
+            div { class: "menu-head",
+                Art { artwork: t.artwork.clone(), hues: t.art_hues }
+                div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
+            }
+            div { class: "body info",
+                if !t.album.is_empty() { div { class: "kv", span { "Album" } b { "{t.album}" } } }
+                if t.duration_ms > 0 { div { class: "kv", span { "Length" } b { "{t.duration_label()}" } } }
+                if let Some(y) = t.year { div { class: "kv", span { "Year" } b { "{y}" } } }
+                if !tags.is_empty() { div { class: "kv", span { "Style" } b { "{tags.iter().take(4).cloned().collect::<Vec<_>>().join(\", \")}" } } }
+                div { class: "kv", span { "Source" } b { "{source_label(&t)}" } }
+                if let Some(l) = licence { div { class: "kv", span { "Licence" } b { "{l}" } } }
+                if let Some(c) = catalogue { div { class: "kv", span { "Catalogue" } b { "{c}" } } }
+                if t.source == Source::Local { div { class: "kv path", span { "File" } b { "{t.location}" } } }
+            }
+        }
+    }
+}
+
+#[component]
+fn SleepSheet() -> Element {
+    let app = use_app();
+    let left = (app.sleep_left)();
+    let set = move |m: Option<u32>| {
+        core().set_sleep_timer(m);
+        let mut l = app.sleep_left;
+        l.set(core().sleep_timer());
+        let mut s = app.sheet;
+        s.set(None);
+        app.toast(match m {
+            None => "Sleep timer off".to_string(),
+            Some(0) => "Stopping after this song".to_string(),
+            Some(m) => format!("Stopping in {m} minutes"),
+        });
+    };
+    rsx! {
+        div { class: "sheet glass",
+            div { class: "grab" }
+            h5 { span { "Sleep timer" }
+                if let Some(s) = left { small { class: "pill", if s == 0 { "End of song" } else { "{s / 60 + 1} min left" } } }
+            }
+            div { class: "body",
+                for m in [5u32, 15, 30, 45, 60, 90] {
+                    button { key: "{m}", class: "menu-item", onclick: move |_| set(Some(m)), Ico { icon: Icon::Timer } "{m} minutes" }
+                }
+                button { class: "menu-item", onclick: move |_| set(Some(0)), Ico { icon: Icon::Check } "End of this song" }
+                if left.is_some() {
+                    button { class: "menu-item danger", onclick: move |_| set(None), Ico { icon: Icon::Close } "Turn off" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn EffectsSheet() -> Element {
+    let app = use_app();
+    let fx = app.settings.read().effects;
+    rsx! {
+        div { class: "sheet glass",
+            div { class: "grab" }
+            h5 { span { "Sound effects" } }
+            div { class: "body",
+                div { class: "fx-grid",
+                    for (name, preset) in EFFECT_PRESETS {
+                        button { key: "{name}", class: if fx == preset { "fx on press" } else { "fx press" },
+                            onclick: move |_| app.update_settings(|s| s.effects = preset),
+                            b { "{name}" }
+                            small { {fx_label(preset)} }
+                        }
+                    }
+                }
+                div { class: "set",
+                    div { b { "Speed" } small { "{(fx.speed * 100.0).round()}%" } }
+                    input { r#type: "range", min: "70", max: "135", step: "1", value: "{(fx.speed * 100.0).round()}", aria_label: "Speed",
+                        onchange: move |e| { let v: f32 = e.value().parse().unwrap_or(100.0); app.update_settings(|s| s.effects.speed = v / 100.0); } }
+                }
+                div { class: "set",
+                    div { b { "Reverb" } small { "{(fx.reverb * 100.0).round()}%" } }
+                    input { r#type: "range", min: "0", max: "70", step: "1", value: "{(fx.reverb * 100.0).round()}", aria_label: "Reverb",
+                        oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.reverb = v / 100.0); } }
+                }
+                button { class: "set", style: "width:100%;text-align:left", onclick: move |_| { let mut sh = app.sheet; sh.set(Some(Sheet::Equalizer)); },
+                    div { b { "Equalizer" } small { if app.settings.read().eq.enabled { "On" } else { "Off" } } }
+                    Ico { icon: Icon::Eq }
+                }
+            }
+        }
+    }
+}
+
+fn fx_label(fx: tecno_core::player::dsp::Effects) -> String {
+    let speed = (fx.speed * 100.0).round();
+    match (speed == 100.0, fx.reverb > 0.0) {
+        (true, false) => "As recorded".into(),
+        (true, true) => "Reverb".into(),
+        (false, false) => format!("{speed}% speed"),
+        (false, true) => format!("{speed}% speed, reverb"),
     }
 }

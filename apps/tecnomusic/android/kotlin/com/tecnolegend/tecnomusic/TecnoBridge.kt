@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -75,6 +78,27 @@ object TecnoBridge {
             hasMediaPermission(app),
             Settings.canDrawOverlays(app),
         )
+        watchNetwork()
+    }
+
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** Online/offline follows the phone's connection; there is no manual switch. */
+    private fun watchNetwork() {
+        if (netCallback != null) return
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
+        fun online(caps: NetworkCapabilities?) =
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) =
+                nativeCommand(if (online(cm.getNetworkCapabilities(network))) "net:1" else "net:0")
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                nativeCommand(if (online(caps)) "net:1" else "net:0")
+            override fun onLost(network: Network) = nativeCommand("net:0")
+            override fun onUnavailable() = nativeCommand("net:0")
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { netCallback = cb }
+        nativeCommand(if (online(cm.getNetworkCapabilities(cm.activeNetwork))) "net:1" else "net:0")
     }
 
     fun setForeground(visible: Boolean) {

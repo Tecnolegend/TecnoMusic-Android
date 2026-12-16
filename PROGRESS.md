@@ -1,6 +1,53 @@
 # TecnoMusic (Android + shared engine): progress
 
-## Status: Android v0.1.0 (M1–M6)
+## Status: Android v0.2.0
+
+### v0.2.0: personal feed, smarter library, Spotify-class UI
+
+Fixes from the first phone run (realme), and new features:
+
+- **Library reads files properly.** Tags via lofty, with Symphonia as a fallback for files
+  lofty can't read (fragmented M4A from downloaders), so durations are no longer `0:00`.
+  Untagged files are named from their file names (downloader junk such as site names,
+  "(Official Video)" and bitrates is stripped). Schema v2 rescans every local file once.
+- **Sound-effect detector.** Files under 30 s, voice notes, clips in game/ringtone/SFX
+  folders and "sound pack" folders (mostly very short files) are marked as clips and hidden
+  everywhere (Settings > Show short clips brings them back). Notification, ringtone and
+  `.nomedia` folders are skipped.
+- **Artwork and names from open databases.** A background worker matches untagged songs and
+  songs without covers against MusicBrainz (1 request/s, backoff on 503) and fetches the
+  cover from the Cover Art Archive; tagged files keep their names. Lyrics fall back to
+  LRCLIB (cached, keyed by artist + title).
+- **The logo instead of blank art.** Songs without a cover show the TecnoMusic mark in the
+  app, the notification, the lock screen and the system media pill / overlay island.
+  Streamed songs' covers are cached for the system controls.
+- **No provider names in the app** (credits only in song info and Licences and credits).
+  **No API keys in the app UI**: keys are baked in at build time from the git-ignored `.env`
+  or CI secrets, XOR-masked in the binary (obfuscation, not secrecy).
+- **No Online/Offline switch.** The app follows the phone's connection
+  (`ConnectivityManager` → `net:0|1`).
+- **Search** ranks results (exact title > prefix > words, artist bonus, popularity, junk and
+  snippets demoted, duplicates removed), shows a Top result, your library, then songs. The
+  search box no longer drops letters when typing fast.
+- **Taste engine** (`taste.rs`, on-device): plays, completions, skips, likes and "Not
+  interested" are recorded and decay with a 30-day half-life. Home is a personal feed:
+  quick picks, daily mixes per favourite style or artist (artists spread out, reshuffled
+  daily), "Recommended for you" and "More <style>" rows from the catalogues, on repeat,
+  rediscover, top artists, recently added. Day one works from the library's contents.
+- **Song radio**: start a radio from any song; similar songs from your library and the
+  catalogues, topped up automatically.
+- **Sound effects**: Slowed + Reverb, Nightcore, Sped up, Concert hall, Vaporwave, or any
+  speed 70–135 % and reverb mix (speed by resampling, Freeverb-style reverb).
+- **Sleep timer** (5–90 min or end of song) with a 20 s fade-out.
+- **Your listening**: minutes, plays, top artists and your sound for 7 days / 30 days / all
+  time.
+- **UI**: three tabs (Home, Search, Your Library); Library filter chips (Playlists, Albums,
+  Artists, Downloaded, On this device) with Liked Songs and Downloads pinned; white search
+  pill; denser rows; mix covers; top bar that frosts only when content scrolls under it;
+  shorter copy everywhere.
+- 52 tests (core 47, UI 5); clippy `-D warnings` clean on host, desktop and Android.
+
+## v0.1.0 (M1–M6)
 
 | Milestone | State |
 |---|---|
@@ -90,5 +137,6 @@ per-ABI and universal APKs to `dist/`.
 
 ### Next
 
-1. Device run on a phone; fix what it finds.
-2. Windows app (W1–W3) on the shared crates, pinned to the `core-v0.1.0` tag.
+1. Phone run of v0.2.0; fix what it finds.
+2. Internet radio stations (Radio Browser), streamed live.
+3. Windows app (W1–W3) on the shared crates.

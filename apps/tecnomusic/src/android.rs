@@ -4,7 +4,7 @@
 //! Kotlin side: `com.tecnolegend.tecnomusic.TecnoBridge` (in apps/tecnomusic/android).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +24,9 @@ static CORE: OnceLock<Arc<Core>> = OnceLock::new();
 static MEDIA_PERMISSION: AtomicBool = AtomicBool::new(false);
 static OVERLAY_PERMISSION: AtomicBool = AtomicBool::new(false);
 static PENDING_SCAN: Mutex<bool> = Mutex::new(false);
+/// Last connectivity report: 0 unknown, 1 offline, 2 online. Kept so a report
+/// that arrives before the core starts still applies.
+static NET: AtomicU8 = AtomicU8::new(0);
 
 /// `TecnoBridge.nativeInit(files, cache, music, downloads, hasMedia, hasOverlay)`;
 /// called from MainActivity.onCreate before the Rust app starts.
@@ -73,6 +76,14 @@ pub extern "system" fn Java_com_tecnolegend_tecnomusic_TecnoBridge_nativeCommand
     cmd: JString,
 ) {
     let cmd: String = env.get_string(&cmd).map(|s| s.into()).unwrap_or_default();
+    if let Some(v) = cmd.strip_prefix("net:") {
+        let online = v == "1";
+        NET.store(if online { 2 } else { 1 }, Ordering::SeqCst);
+        if let Some(core) = CORE.get() {
+            core.set_network(online);
+        }
+        return;
+    }
     let Some(core) = CORE.get() else { return };
     let p = &core.player;
     match cmd.as_str() {
@@ -140,10 +151,15 @@ pub fn start_bridge(core: Arc<Core>) {
     if CORE.set(Arc::clone(&core)).is_err() {
         return; // already running (activity recreated)
     }
+    match NET.load(Ordering::SeqCst) {
+        1 => core.set_network(false),
+        2 => core.set_network(true),
+        _ => {}
+    }
     std::thread::Builder::new()
         .name("tm-android-bridge".into())
         .spawn(move || {
-            let mut last: Option<(String, bool, u64, u64, bool)> = None;
+            let mut last: Option<(String, bool, u64, u64, bool, bool)> = None;
             let mut last_push = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(300));
@@ -151,14 +167,16 @@ pub fn start_bridge(core: Arc<Core>) {
                 let Some(t) = st.track.clone() else { continue };
                 let playing = matches!(st.state, PlayState::Playing | PlayState::Loading);
                 let overlay = core.settings().island_overlay && OVERLAY_PERMISSION.load(Ordering::SeqCst);
-                let key = (t.id.clone(), playing, st.duration_ms, st.position_ms / 5000, overlay);
+                let has_art = core.local_artwork(&t).is_some();
+                let key = (t.id.clone(), playing, st.duration_ms, st.position_ms / 5000, overlay, has_art);
                 // Push on change, and every 5 s so the notification's clock stays right.
                 if last.as_ref() == Some(&key) && last_push.elapsed() < Duration::from_secs(5) {
                     continue;
                 }
                 last = Some(key);
                 last_push = std::time::Instant::now();
-                let art = t.artwork.clone().filter(|a| !a.starts_with("http")).unwrap_or_default();
+                // Streamed songs: their cover is fetched into the cache once.
+                let art = core.local_artwork(&t).unwrap_or_default();
                 let Some(b) = BRIDGE.get() else { continue };
                 let Ok(mut env) = b.vm.attach_current_thread_permanently() else { continue };
                 let strings = [

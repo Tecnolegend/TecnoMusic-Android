@@ -2,10 +2,10 @@ use dioxus::prelude::*;
 use tecno_core::providers::{self, GENRES};
 use tecno_core::{Track, background};
 
-use crate::components::{Empty, TrackList};
+use crate::components::{Art, Empty, TrackList};
 use crate::icons::{Ico, Icon};
 use crate::screens::home::open_genre;
-use crate::state::{core, use_app};
+use crate::state::{Sheet, core, use_app};
 
 #[component]
 pub fn Search() -> Element {
@@ -14,44 +14,66 @@ pub fn Search() -> Element {
     let mut local = use_signal(Vec::<Track>::new);
     let mut online = use_signal(Vec::<Track>::new);
     let mut loading = use_signal(|| false);
-    let mut errors = use_signal(Vec::<String>::new);
+    let mut failed = use_signal(|| false);
     let mut seq = use_signal(|| 0u64);
     let mut recents = use_signal(|| core().lib.recent_searches(8));
-    let offline = app.settings.read().offline;
+    let is_online = (app.online)();
 
     let mut run = move |q: String| {
         let n = *seq.peek() + 1;
         seq.set(n);
         let q2 = q.trim().to_string();
-        // Local results are instant (FTS5).
-        local.set(if q2.is_empty() {
-            Vec::new()
-        } else {
-            core().lib.search(&q2, 40)
-        });
-        online.set(Vec::new());
-        errors.set(Vec::new());
-        if q2.len() < 2 || app.settings.peek().offline {
+        if q2.is_empty() {
+            local.set(Vec::new());
+            online.set(Vec::new());
             loading.set(false);
             return;
         }
-        loading.set(true);
+        loading.set(q2.len() >= 2 && *app.online.peek());
         spawn(async move {
-            // Debounce typing.
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            // Let typing settle: the library first (instant), then online.
+            tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+            if *seq.peek() != n {
+                return;
+            }
+            let hits = core().lib.search(&q2, 40);
+            let ranked = providers::rank(&q2, hits.clone());
+            local.set(if ranked.is_empty() { hits } else { ranked });
+            online.set(Vec::new());
+            failed.set(false);
+            if q2.len() < 2 || !*app.online.peek() {
+                loading.set(false);
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(260)).await;
             if *seq.peek() != n {
                 return;
             }
             let keys = core().keys();
             let provs = core().active_providers();
             let qq = q2.clone();
-            let res = background(move || providers::search_all(&provs, &keys, &qq, 12)).await;
+            let res = background(move || providers::search_all(&provs, &keys, &qq, 15)).await;
             if *seq.peek() != n {
                 return;
             }
             if let Some((list, errs)) = res {
-                online.set(list);
-                errors.set(errs);
+                failed.set(list.is_empty() && !errs.is_empty());
+                // Songs already in the library are shown there.
+                let have: std::collections::HashSet<String> = local
+                    .peek()
+                    .iter()
+                    .map(|t| providers::normalize(&format!("{} {}", t.artist, t.title)))
+                    .collect();
+                online.set(
+                    list.into_iter()
+                        .filter(|t| {
+                            !have.contains(&providers::normalize(&format!(
+                                "{} {}",
+                                t.artist, t.title
+                            )))
+                        })
+                        .collect(),
+                );
             }
             loading.set(false);
             core().lib.remember_search(&q2);
@@ -60,14 +82,33 @@ pub fn Search() -> Element {
     };
 
     let q = query();
+    // Top result: the best library match if it is a strong one, else the best online match.
+    let top: Option<Track> = {
+        let nq = providers::normalize(q.trim());
+        let l = local.read().first().cloned();
+        let o = online.read().first().cloned();
+        match (l, o) {
+            (Some(l), Some(o)) => {
+                if providers::relevance(&nq, &o) > providers::relevance(&nq, &l) + 20.0 {
+                    Some(o)
+                } else {
+                    Some(l)
+                }
+            }
+            (l, o) => l.or(o),
+        }
+    };
+    let songs = use_memo(move || online.read().clone());
+    let in_lib = use_memo(move || local.read().clone());
     rsx! {
         div { class: "hdr", h2 { "Search" } }
-        label { class: "search glass",
+        label { class: "search",
             Ico { icon: Icon::Search }
             input {
+                id: "tm-q",
                 r#type: "search",
-                placeholder: if offline { "Search your music" } else { "Songs, artists, albums" },
-                value: "{q}",
+                placeholder: "What do you want to listen to?",
+                enterkeyhint: "search",
                 autocomplete: "off",
                 spellcheck: "false",
                 oninput: move |e| {
@@ -77,11 +118,8 @@ pub fn Search() -> Element {
                 },
             }
             if !q.is_empty() {
-                button { class: "icon-btn press", aria_label: "Clear", onclick: move |_| { query.set(String::new()); run(String::new()); }, Ico { icon: Icon::Close } }
+                button { class: "icon-btn press", aria_label: "Clear", onclick: move |_| { set_box(""); query.set(String::new()); run(String::new()); }, Ico { icon: Icon::Close } }
             }
-        }
-        if offline {
-            div { class: "note glass", "Searching " b { "this device and your downloads" } " only while offline." }
         }
         if q.trim().is_empty() {
             if !recents.read().is_empty() {
@@ -90,12 +128,12 @@ pub fn Search() -> Element {
                 }
                 div { class: "recent",
                     for r in recents.read().clone() {
-                        button { key: "{r}", class: "chip press", onclick: move |_| { query.set(r.clone()); run(r.clone()); }, "{r}" }
+                        button { key: "{r}", class: "chip press", onclick: move |_| { set_box(&r); query.set(r.clone()); run(r.clone()); }, "{r}" }
                     }
                 }
             }
-            if !offline {
-                div { class: "sec", h3 { "Browse genres" } }
+            if is_online {
+                div { class: "sec", h3 { "Browse all" } }
                 div { class: "moods",
                     for (g, a, b) in GENRES {
                         button { key: "{g}", class: "mood press", style: "--a:{a};--b:{b}", onclick: move |_| open_genre(app, g), "{g}" }
@@ -103,23 +141,79 @@ pub fn Search() -> Element {
                 }
             }
         } else {
-            if !local.read().is_empty() {
+            if let Some(t) = top {
+                div { class: "sec", h3 { "Top result" } }
+                TopResult { track: t }
+            }
+            if !in_lib.read().is_empty() {
                 div { class: "sec", h3 { "In your library" } }
-                TrackList { tracks: local }
+                TrackList { tracks: in_lib }
             }
-            if !offline {
-                div { class: "sec", h3 { "Online" } if loading() { small { style: "color:var(--text-3)", "Searching…" } } }
-                if !online.read().is_empty() {
-                    TrackList { tracks: online }
-                } else if !loading() {
-                    div { class: "empty", style: "padding-top:8px", "No online results." }
-                }
-                for e in errors.read().iter() {
-                    div { key: "{e}", class: "empty", style: "padding:4px 20px", small { "{e}" } }
+            if is_online {
+                if !songs.read().is_empty() {
+                    div { class: "sec", h3 { "Songs" } }
+                    TrackList { tracks: songs }
+                } else if loading() {
+                    div { class: "rows", for i in 0..5 { div { key: "{i}", class: "row skel-row", div { class: "art skeleton" } div { class: "meta", i { class: "skeleton" } i { class: "skeleton", style: "width:40%" } } } } }
                 }
             }
-            if local.read().is_empty() && (offline || (online.read().is_empty() && !loading())) {
-                Empty { icon: Icon::Search, title: "No matches".to_string(), body: format!("Nothing matched \u{201c}{}\u{201d}.", q.trim()) }
+            if !loading() && local.read().is_empty() && online.read().is_empty() {
+                Empty { icon: Icon::Search,
+                    title: format!("No results for \u{201c}{}\u{201d}", q.trim()),
+                    body: if failed() { "Online music couldn't be reached. Try again in a moment.".to_string() }
+                        else if !is_online { "You're offline, so only your library was searched.".to_string() }
+                        else { "Check the spelling, or try fewer words.".to_string() } }
+            }
+        }
+        div { class: "foot-space" }
+    }
+}
+
+/// The search box is uncontrolled (so fast typing never loses letters);
+/// this sets its text when the app changes the query itself.
+fn set_box(text: &str) {
+    let js = format!(
+        "const e=document.getElementById('tm-q'); if(e){{e.value={}; e.focus();}}",
+        js_string(text)
+    );
+    document::eval(&js);
+}
+
+/// A JavaScript string literal for `s`.
+fn js_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c == '<' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[component]
+fn TopResult(track: Track) -> Element {
+    let app = use_app();
+    let t = track.clone();
+    let t2 = track.clone();
+    rsx! {
+        div { class: "top-result glass-thin press", role: "button",
+            onclick: move |_| app.play(std::slice::from_ref(&t), 0),
+            Art { artwork: track.artwork.clone(), hues: track.art_hues }
+            div { class: "meta",
+                b { "{track.title}" }
+                small { "Song · {track.artist}" }
+            }
+            button { class: "fab press", aria_label: "Play with radio",
+                onclick: move |e| { e.stop_propagation(); app.start_radio(t2.clone()); },
+                Ico { icon: Icon::Play }
+            }
+            button { class: "icon-btn press", aria_label: "More",
+                onclick: { let t = track.clone(); move |e: MouseEvent| { e.stop_propagation(); let mut s = app.sheet; s.set(Some(Sheet::Track(t.clone()))); } },
+                Ico { icon: Icon::More }
             }
         }
     }

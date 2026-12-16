@@ -2,16 +2,19 @@
 //! and downloaded tracks, favourites, playlists, play history and settings.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::model::{Group, Playlist, Provider, Source, Track};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Library {
     conn: Mutex<Connection>,
+    /// Hide short clips and sound effects (see `scanner::is_clip`) everywhere.
+    hide_clips: AtomicBool,
 }
 
 const TRACK_COLS: &str = "id, title, artist, album, duration_ms, source, provider, location, \
@@ -37,6 +40,7 @@ fn row_to_track(r: &Row<'_>) -> rusqlite::Result<Track> {
         track_no: r.get(13)?,
         year: r.get(14)?,
         art_hues: (r.get(15)?, r.get(16)?),
+        popularity: 0,
     })
 }
 
@@ -102,27 +106,60 @@ impl Library {
              CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS searches(query TEXT PRIMARY KEY, at INTEGER NOT NULL);",
         )?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let has_clip: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='clip'")?
+            .exists([])?;
+        if !has_clip {
+            conn.execute_batch(
+                "ALTER TABLE tracks ADD COLUMN clip INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, at INTEGER NOT NULL, ok INTEGER NOT NULL);",
+            )?;
+        }
+        if version < 2 {
+            // v2 reads tags, durations and clips better: re-read every local file once.
+            conn.execute("UPDATE tracks SET mtime=0 WHERE source='local'", [])?;
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, at INTEGER NOT NULL, ok INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS events(track_id TEXT NOT NULL, artist TEXT NOT NULL,
+                genre TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, weight REAL NOT NULL,
+                at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
+             CREATE INDEX IF NOT EXISTS events_at ON events(at);",
+        )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Library {
             conn: Mutex::new(conn),
+            hide_clips: AtomicBool::new(true),
         })
     }
 
     // ------------------------------------------------------------- tracks --
 
     pub fn upsert(&self, t: &Track, mtime: i64, size: i64) -> rusqlite::Result<()> {
+        self.upsert_file(t, mtime, size, false)
+    }
+
+    /// Like `upsert`, marking the file as a short clip / sound effect or not.
+    pub fn upsert_file(
+        &self,
+        t: &Track,
+        mtime: i64,
+        size: i64,
+        clip: bool,
+    ) -> rusqlite::Result<()> {
         self.conn.lock().execute(
             "INSERT INTO tracks(id, title, artist, album, duration_ms, source, provider, location,
                 artwork, licence, download_allowed, download_url, genre, track_no, year, hue_a, hue_b,
-                mtime, size)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+                mtime, size, clip)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)
              ON CONFLICT(id) DO UPDATE SET title=excluded.title, artist=excluded.artist,
                 album=excluded.album, duration_ms=excluded.duration_ms, source=excluded.source,
                 provider=excluded.provider, location=excluded.location, artwork=excluded.artwork,
                 licence=excluded.licence, download_allowed=excluded.download_allowed,
                 download_url=excluded.download_url, genre=excluded.genre, track_no=excluded.track_no,
                 year=excluded.year, hue_a=excluded.hue_a, hue_b=excluded.hue_b,
-                mtime=excluded.mtime, size=excluded.size",
+                mtime=excluded.mtime, size=excluded.size, clip=excluded.clip",
             params![
                 t.id,
                 t.title,
@@ -142,7 +179,8 @@ impl Library {
                 t.art_hues.0,
                 t.art_hues.1,
                 mtime,
-                size
+                size,
+                clip
             ],
         )?;
         Ok(())
@@ -200,6 +238,103 @@ impl Library {
         n
     }
 
+    /// SQL condition hiding clips when that setting is on.
+    fn vis(&self) -> &'static str {
+        if self.hide_clips.load(Ordering::Relaxed) {
+            "clip=0"
+        } else {
+            "1"
+        }
+    }
+
+    pub fn set_hide_clips(&self, hide: bool) {
+        self.hide_clips.store(hide, Ordering::Relaxed);
+    }
+
+    /// Files classified as short clips or sound effects.
+    pub fn clip_count(&self) -> u32 {
+        self.conn
+            .lock()
+            .query_row("SELECT count(*) FROM tracks WHERE clip=1", [], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// (id, location, duration_ms, clip) of every local file, for folder-level checks.
+    pub fn local_files(&self) -> Vec<(String, String, u32, bool)> {
+        let c = self.conn.lock();
+        let Ok(mut st) =
+            c.prepare("SELECT id, location, duration_ms, clip FROM tracks WHERE source='local'")
+        else {
+            return Vec::new();
+        };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set_clip(&self, id: &str, clip: bool) {
+        let _ = self
+            .conn
+            .lock()
+            .execute("UPDATE tracks SET clip=?2 WHERE id=?1", params![id, clip]);
+    }
+
+    /// Fills in a duration learned at playback for a file whose headers lacked one.
+    pub fn set_duration(&self, id: &str, ms: u32) {
+        let _ = self.conn.lock().execute(
+            "UPDATE tracks SET duration_ms=?2 WHERE id=?1 AND duration_ms=0",
+            params![id, ms],
+        );
+    }
+
+    /// Replaces title/artist/album/artwork after an online metadata match.
+    pub fn apply_metadata(
+        &self,
+        id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        artwork: Option<&str>,
+        genre: Option<&str>,
+    ) {
+        let _ = self.conn.lock().execute(
+            "UPDATE tracks SET title=?2, artist=?3, album=CASE WHEN ?4='' THEN album ELSE ?4 END,
+                artwork=coalesce(?5, artwork), genre=coalesce(genre, ?6) WHERE id=?1",
+            params![id, title, artist, album, artwork, genre],
+        );
+    }
+
+    /// Local tracks still missing artwork (or untagged), for the metadata fixer.
+    pub fn needing_metadata(&self, limit: usize) -> Vec<Track> {
+        self.query(
+            &format!(
+                "SELECT {TRACK_COLS} FROM tracks t WHERE source!='online' AND clip=0
+                 AND (artwork IS NULL OR artist='Unknown artist')
+                 AND NOT EXISTS (SELECT 1 FROM lookups l WHERE l.key='meta:'||t.id)
+                 ORDER BY added_at DESC LIMIT ?1"
+            ),
+            [limit as i64],
+        )
+    }
+
+    /// Remembers that an online lookup ran for `key` (so it is not repeated).
+    pub fn mark_lookup(&self, key: &str, ok: bool) {
+        let _ = self.conn.lock().execute(
+            "INSERT OR REPLACE INTO lookups(key, at, ok) VALUES (?1, strftime('%s','now'), ?2)",
+            params![key, ok],
+        );
+    }
+
+    pub fn lookup_done(&self, key: &str) -> bool {
+        self.conn
+            .lock()
+            .query_row("SELECT 1 FROM lookups WHERE key=?1", [key], |_| Ok(()))
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     fn query(&self, sql: &str, p: impl rusqlite::Params) -> Vec<Track> {
         let c = self.conn.lock();
         let Ok(mut st) = c.prepare(sql) else {
@@ -219,25 +354,36 @@ impl Library {
         };
         match source {
             Some(s) => self.query(
-                &format!("SELECT {TRACK_COLS} FROM tracks WHERE source=?1 ORDER BY {order}"),
+                &format!(
+                    "SELECT {TRACK_COLS} FROM tracks WHERE source=?1 AND {} ORDER BY {order}",
+                    self.vis()
+                ),
                 [s.as_str()],
             ),
             None => self.query(
-                &format!("SELECT {TRACK_COLS} FROM tracks ORDER BY {order}"),
+                &format!(
+                    "SELECT {TRACK_COLS} FROM tracks WHERE {} ORDER BY {order}",
+                    self.vis()
+                ),
                 [],
             ),
         }
     }
 
     pub fn count(&self, source: Option<Source>) -> u32 {
+        let vis = self.vis();
         let c = self.conn.lock();
         match source {
             Some(s) => c.query_row(
-                "SELECT count(*) FROM tracks WHERE source=?1",
+                &format!("SELECT count(*) FROM tracks WHERE source=?1 AND {vis}"),
                 [s.as_str()],
                 |r| r.get(0),
             ),
-            None => c.query_row("SELECT count(*) FROM tracks", [], |r| r.get(0)),
+            None => c.query_row(
+                &format!("SELECT count(*) FROM tracks WHERE {vis}"),
+                [],
+                |r| r.get(0),
+            ),
         }
         .unwrap_or(0)
     }
@@ -245,7 +391,8 @@ impl Library {
     pub fn album_tracks(&self, album: &str) -> Vec<Track> {
         self.query(
             &format!(
-                "SELECT {TRACK_COLS} FROM tracks WHERE album=?1 ORDER BY track_no, title COLLATE NOCASE"
+                "SELECT {TRACK_COLS} FROM tracks WHERE album=?1 AND {} ORDER BY track_no, title COLLATE NOCASE",
+                self.vis()
             ),
             [album],
         )
@@ -254,24 +401,28 @@ impl Library {
     pub fn artist_tracks(&self, artist: &str) -> Vec<Track> {
         self.query(
             &format!(
-                "SELECT {TRACK_COLS} FROM tracks WHERE artist=?1 ORDER BY album COLLATE NOCASE, track_no"
+                "SELECT {TRACK_COLS} FROM tracks WHERE artist=?1 AND {} ORDER BY album COLLATE NOCASE, track_no",
+                self.vis()
             ),
             [artist],
         )
     }
 
     pub fn albums(&self) -> Vec<Group> {
-        self.groups(
+        self.groups(&format!(
             "SELECT album, min(artist), count(*), max(artwork), min(hue_a), min(hue_b) FROM tracks
-             WHERE album != '' GROUP BY album ORDER BY album COLLATE NOCASE",
-        )
+             WHERE album != '' AND {} GROUP BY album ORDER BY album COLLATE NOCASE",
+            self.vis()
+        ))
     }
 
     pub fn artists(&self) -> Vec<Group> {
-        self.groups(
+        self.groups(&format!(
             "SELECT artist, count(DISTINCT album) || ' albums', count(*), max(artwork), min(hue_a), min(hue_b)
-             FROM tracks WHERE artist != '' GROUP BY artist ORDER BY artist COLLATE NOCASE",
-        )
+             FROM tracks WHERE artist != '' AND artist != 'Unknown artist' AND {} GROUP BY artist
+             ORDER BY artist COLLATE NOCASE",
+            self.vis()
+        ))
     }
 
     fn groups(&self, sql: &str) -> Vec<Group> {
@@ -315,7 +466,8 @@ impl Library {
         self.query(
             &format!(
                 "SELECT {cols} FROM tracks_fts f JOIN tracks t ON t.rowid = f.rowid
-                 WHERE tracks_fts MATCH ?1 ORDER BY bm25(tracks_fts, 10.0, 5.0, 3.0, 1.0) LIMIT ?2"
+                 WHERE tracks_fts MATCH ?1 AND {} ORDER BY bm25(tracks_fts, 10.0, 5.0, 3.0, 1.0) LIMIT ?2",
+                self.vis().replace("clip", "t.clip")
             ),
             params![fts.join(" "), limit as i64],
         )
@@ -458,6 +610,90 @@ impl Library {
             "INSERT INTO plays(track_id, track_json) VALUES (?1, ?2)",
             params![t.id, json],
         );
+    }
+
+    /// Records a taste signal (play, skip, like...) for the recommendation engine.
+    pub fn record_event(&self, t: &Track, kind: &str, weight: f32) {
+        let _ = self.conn.lock().execute(
+            "INSERT INTO events(track_id, artist, genre, kind, weight) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                t.id,
+                t.artist,
+                t.genre.clone().unwrap_or_default(),
+                kind,
+                weight
+            ],
+        );
+    }
+
+    /// Taste signals from the last `days` days: (track_id, artist, genre, kind, weight, age in days).
+    pub fn events(&self, days: u32) -> Vec<(String, String, String, String, f32, f32)> {
+        let c = self.conn.lock();
+        let Ok(mut st) = c.prepare(
+            "SELECT track_id, artist, genre, kind, weight,
+                    (strftime('%s','now') - at) / 86400.0 FROM events
+             WHERE at > strftime('%s','now') - ?1 * 86400",
+        ) else {
+            return Vec::new();
+        };
+        st.query_map([days], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Tracks the user played a lot but not for a month.
+    pub fn rediscover(&self, limit: usize) -> Vec<Track> {
+        self.json_tracks(
+            "SELECT max(track_json) FROM plays GROUP BY track_id
+             HAVING count(*) >= 3 AND max(played_at) < strftime('%s','now') - 2592000
+             ORDER BY count(*) DESC LIMIT ?1",
+            [limit as i64],
+        )
+    }
+
+    /// Listening totals since `since` (unix seconds): (plays, distinct tracks, top artists with counts).
+    pub fn listening_stats(&self, since: i64) -> (u32, u32, Vec<(String, u32)>) {
+        let c = self.conn.lock();
+        let plays = c
+            .query_row(
+                "SELECT count(*), count(DISTINCT track_id) FROM plays WHERE played_at >= ?1",
+                [since],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let artists = c
+            .prepare(
+                "SELECT json_extract(track_json, '$.artist') a, count(*) n FROM plays
+                 WHERE played_at >= ?1 GROUP BY a ORDER BY n DESC LIMIT 5",
+            )
+            .and_then(|mut st| {
+                st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map(|it| it.flatten().collect())
+            })
+            .unwrap_or_default();
+        (plays.0, plays.1, artists)
+    }
+
+    /// Total minutes listened since `since`, from completed-play events.
+    pub fn minutes_listened(&self, since: i64) -> u32 {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT coalesce(sum(weight), 0) FROM events WHERE kind='listen' AND at >= ?1",
+                [since],
+                |r| r.get::<_, f64>(0),
+            )
+            .map(|m| m as u32)
+            .unwrap_or(0)
     }
 
     /// Most recently played distinct tracks.

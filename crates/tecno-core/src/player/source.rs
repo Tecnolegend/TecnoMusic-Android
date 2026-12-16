@@ -42,7 +42,15 @@ pub struct TrackSource {
 }
 
 impl TrackSource {
-    pub fn open(track: &Track, out_rate: u32, out_channels: usize) -> anyhow::Result<Self> {
+    /// Opens `track` for output at `out_rate`. `speed_permille` other than 1000
+    /// plays it faster or slower (pitch follows), by resampling from a
+    /// pretend source rate.
+    pub fn open(
+        track: &Track,
+        out_rate: u32,
+        out_channels: usize,
+        speed_permille: u32,
+    ) -> anyhow::Result<Self> {
         let source: Box<dyn MediaSource> = if track.is_remote() {
             Box::new(HttpSource::open(&track.location)?)
         } else {
@@ -85,9 +93,15 @@ impl TrackSource {
             &params,
             &AudioDecoderOptions::default(), /* gapless trimming is on by default */
         )?;
-        let resampler = if src_rate != out_rate {
+        // Rounded to 100 Hz so the resampler's ratio stays small.
+        let in_rate = if speed_permille == 1000 {
+            src_rate
+        } else {
+            ((src_rate as u64 * speed_permille as u64 / 1000).div_ceil(100) * 100) as u32
+        };
+        let resampler = if in_rate != out_rate {
             Some(Fft::<f32>::new(
-                src_rate as usize,
+                in_rate as usize,
                 out_rate as usize,
                 RESAMPLE_CHUNK,
                 out_channels,
@@ -317,6 +331,101 @@ impl TrackSource {
     }
 }
 
+/// What symphonia can tell about a file without decoding it. Used by the
+/// scanner when the tag reader cannot parse a file (fragmented MP4 from
+/// downloaders, odd ID3 layouts).
+#[derive(Clone, Debug, Default)]
+pub struct ProbeInfo {
+    pub duration_ms: u64,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub picture: Option<Vec<u8>>,
+}
+
+pub fn probe_file(path: &std::path::Path) -> Option<ProbeInfo> {
+    use symphonia::core::meta::StandardTag;
+    let file = File::open(path).ok()?;
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .ok()?;
+    let t = format.default_track(TrackType::Audio)?;
+    let track_id = t.id;
+    let time_base = t.time_base;
+    let rate = match &t.codec_params {
+        Some(CodecParameters::Audio(p)) => p.sample_rate.unwrap_or(0),
+        _ => 0,
+    };
+    let to_ms = |ts: u64| -> u64 {
+        match time_base {
+            Some(tb) => tb
+                .calc_duration(symphonia::core::units::Duration::from(ts))
+                .map(|t| t.as_millis().max(0) as u64)
+                .unwrap_or(0),
+            None if rate > 0 => ts * 1000 / rate as u64,
+            None => 0,
+        }
+    };
+    let mut info = ProbeInfo {
+        duration_ms: t
+            .duration
+            .map(|d| to_ms(d.get()))
+            .or_else(|| {
+                t.num_frames
+                    .filter(|_| rate > 0)
+                    .map(|n| n * 1000 / rate as u64)
+            })
+            .unwrap_or(0),
+        ..Default::default()
+    };
+    {
+        let mut meta = format.metadata();
+        if let Some(rev) = meta.skip_to_latest() {
+            for tag in &rev.media.tags {
+                match &tag.std {
+                    Some(StandardTag::TrackTitle(v)) => info.title = Some(v.to_string()),
+                    Some(StandardTag::Artist(v)) => info.artist = Some(v.to_string()),
+                    Some(StandardTag::AlbumArtist(v)) if info.artist.is_none() => {
+                        info.artist = Some(v.to_string())
+                    }
+                    Some(StandardTag::Album(v)) => info.album = Some(v.to_string()),
+                    Some(StandardTag::Genre(v)) => info.genre = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+            info.picture = rev.media.visuals.first().map(|v| v.data.to_vec());
+        }
+    }
+    if info.duration_ms == 0 {
+        // No duration in the headers (fragmented MP4, raw AAC): walk the
+        // packets. No decoding, so this is about as fast as reading the file.
+        let mut end = 0u64;
+        let mut n = 0u32;
+        while let Ok(Some(p)) = format.next_packet() {
+            if p.track_id == track_id {
+                end = end.max(p.pts.get().max(0) as u64 + p.dur.get());
+            }
+            n += 1;
+            if n > 2_000_000 {
+                break;
+            }
+        }
+        info.duration_ms = to_ms(end);
+    }
+    Some(info)
+}
+
 /// Maps interleaved `src_ch` audio to `dst_ch`, appending to `out`.
 pub fn map_channels(input: &[f32], src_ch: usize, dst_ch: usize, out: &mut Vec<f32>) {
     if src_ch == dst_ch {
@@ -384,7 +493,7 @@ mod tests {
         crate::testutil::write_sine_wav(&wav, 44_100, 2, 1.0, 440.0);
         let url = serve_once(std::fs::read(&wav).unwrap());
         let t = Track::new("url:1", "tone", url);
-        let mut src = TrackSource::open(&t, 48_000, 2).expect("open stream");
+        let mut src = TrackSource::open(&t, 48_000, 2, 1000).expect("open stream");
         assert_eq!(src.source_rate(), 44_100);
         let mut out = Vec::new();
         while src.read(&mut out, 4096) > 0 {}
@@ -399,8 +508,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let wav = dir.path().join("t.wav");
         crate::testutil::write_sine_wav(&wav, 48_000, 2, 2.0, 440.0);
-        let mut src =
-            TrackSource::open(&Track::new("f", "f", wav.to_string_lossy()), 48_000, 2).unwrap();
+        let mut src = TrackSource::open(
+            &Track::new("f", "f", wav.to_string_lossy()),
+            48_000,
+            2,
+            1000,
+        )
+        .unwrap();
         assert_eq!(src.duration_ms, 2000);
         let at = src.seek(1500);
         assert!((1450..=1550).contains(&at));
@@ -408,6 +522,24 @@ mod tests {
         while src.read(&mut out, 4096) > 0 {}
         let frames = out.len() / 2;
         assert!((23_000..=25_000).contains(&frames), "got {frames}");
+    }
+
+    #[test]
+    fn speed_changes_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("t.wav");
+        crate::testutil::write_sine_wav(&wav, 44_100, 2, 2.0, 440.0);
+        let t = Track::new("f", "f", wav.to_string_lossy());
+        for (speed, expect) in [(1250, 76_800), (850, 112_941)] {
+            let mut src = TrackSource::open(&t, 48_000, 2, speed).unwrap();
+            let mut out = Vec::new();
+            while src.read(&mut out, 4096) > 0 {}
+            let frames = (out.len() / 2) as i64;
+            assert!(
+                (frames - expect).abs() < 2_500,
+                "speed {speed}: {frames} frames"
+            );
+        }
     }
 
     #[test]

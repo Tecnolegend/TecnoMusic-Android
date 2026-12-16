@@ -60,7 +60,6 @@ pub enum Tab {
     Home,
     Search,
     Library,
-    Downloads,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -69,8 +68,13 @@ pub enum View {
     Artist(String),
     Playlist(i64, String),
     Favourites,
-    /// A titled list of online results (trending, genre).
+    /// A titled list of songs (genre, shelf "Show all").
     Online(String, Vec<Track>),
+    /// A generated mix: title, subtitle, songs.
+    Mix(String, String, Vec<Track>),
+    Downloads,
+    Stats,
+    Credits,
     Settings,
 }
 
@@ -81,6 +85,9 @@ pub enum Sheet {
     Track(Track),
     AddToPlaylist(Track),
     Equalizer,
+    Info(Track),
+    Sleep,
+    Effects,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -99,6 +106,10 @@ pub struct AppState {
     pub dialog: Signal<Option<Dialog>>,
     pub island_open: Signal<bool>,
     pub status: Signal<Status>,
+    /// Seconds left on the sleep timer (`Some(0)`: end of song).
+    pub sleep_left: Signal<Option<u64>>,
+    /// Connectivity, as reported by the platform (no manual switch).
+    pub online: Signal<bool>,
     pub queue: Signal<Vec<Track>>,
     pub settings: Signal<Settings>,
     pub toast: Signal<Option<(String, u64)>>,
@@ -123,6 +134,8 @@ impl AppState {
             dialog: Signal::new(None),
             island_open: Signal::new(false),
             status: Signal::new(core.player.status()),
+            online: Signal::new(!core.is_offline()),
+            sleep_left: Signal::new(None),
             queue: Signal::new(core.player.queue()),
             settings: Signal::new(core.settings()),
             toast: Signal::new(None),
@@ -186,17 +199,34 @@ impl AppState {
     }
 
     pub fn play(self, tracks: &[Track], index: usize) {
-        if self.settings.peek().offline
+        if !*self.online.peek()
             && tracks
                 .get(index)
                 .map(|t| !t.available_offline() && !self.downloaded.peek().contains(&t.id))
                 .unwrap_or(false)
         {
-            self.toast("You're offline: this song needs the internet");
+            self.toast("No connection: this song needs the internet");
             return;
         }
         core().play(tracks, index);
         platform().haptic();
+    }
+
+    /// Plays `seed` and keeps going with songs like it.
+    pub fn start_radio(self, seed: Track) {
+        if !*self.online.peek() && seed.is_remote() {
+            self.toast("No connection");
+            return;
+        }
+        self.toast(format!(
+            "Starting radio from \u{201c}{}\u{201d}",
+            seed.title
+        ));
+        let mut s = self.sheet;
+        s.set(None);
+        spawn(async move {
+            tecno_core::background(move || core().start_radio(&seed)).await;
+        });
     }
 
     pub fn current_id(&self) -> Option<String> {

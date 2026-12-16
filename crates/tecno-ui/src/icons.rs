@@ -35,6 +35,12 @@ pub enum Icon {
     Folder,
     Check,
     Island,
+    Radio,
+    Timer,
+    Sparkle,
+    Info,
+    Ban,
+    Chart,
 }
 
 impl Icon {
@@ -114,6 +120,18 @@ impl Icon {
             Icon::Island => {
                 r#"<rect x="4" y="8.5" width="16" height="7" rx="3.5"/><circle cx="8" cy="12" r="1.3"/>"#
             }
+            Icon::Radio => {
+                r#"<circle cx="12" cy="12" r="2"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6M5.4 5.4a9.3 9.3 0 0 0 0 13.2M18.6 5.4a9.3 9.3 0 0 1 0 13.2"/>"#
+            }
+            Icon::Timer => {
+                r#"<circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2.5M9.5 3h5"/>"#
+            }
+            Icon::Sparkle => {
+                r#"<path d="M12 3.5l1.9 5.2 5.1 1.8-5.1 1.9-1.9 5.1-1.9-5.1L5 10.5l5.1-1.8zM18.5 15.5l.8 2 2 .8-2 .7-.8 2-.7-2-2-.7 2-.8z"/>"#
+            }
+            Icon::Info => r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/>"#,
+            Icon::Ban => r#"<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>"#,
+            Icon::Chart => r#"<path d="M5 19.5V11M10 19.5V5M15 19.5v-6M20 19.5V8.5"/>"#,
         }
     }
 }

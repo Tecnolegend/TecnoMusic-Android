@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
 use crate::queue::{Queue, Repeat};
-use dsp::{EqSettings, Equalizer, crossfade_gains};
+use dsp::{Effects, EqSettings, Equalizer, Reverb, crossfade_gains};
 use output::{Output, Shared};
 use source::TrackSource;
 
@@ -71,6 +71,7 @@ pub enum Command {
     Eq(EqSettings),
     Crossfade(u32),
     Gapless(bool),
+    Effects(Effects),
     Stop,
     Shutdown,
 }
@@ -93,6 +94,7 @@ pub struct Status {
     pub crossfade_ms: u32,
     pub gapless: bool,
     pub eq: EqSettings,
+    pub effects: Effects,
     /// Last error (track failed to open, etc.) with a sequence number for toasts.
     pub error: Option<String>,
     pub error_seq: u64,
@@ -163,11 +165,14 @@ struct Active {
     qpos: usize,
     /// Output frames produced so far (plus the seek offset).
     frames: u64,
+    /// Playback speed this source was opened with (1000 = normal).
+    speed: u32,
 }
 
 impl Active {
+    /// Position in the song (not wall-clock time).
     fn position_ms(&self, rate: u32) -> u64 {
-        self.frames * 1000 / rate as u64
+        self.frames * self.speed as u64 / rate as u64
     }
 
     fn remaining_ms(&self, rate: u32) -> u64 {
@@ -203,6 +208,8 @@ struct Engine {
     crossfade_ms: u32,
     gapless: bool,
     eq: Equalizer,
+    reverb: Reverb,
+    effects: Effects,
     state: PlayState,
     ending: bool,
     paused_since: Option<Instant>,
@@ -224,6 +231,7 @@ impl Engine {
     ) -> Self {
         let (out, ring) = Output::open(Arc::clone(&shared));
         let eq = Equalizer::new(out.rate, out.channels);
+        let reverb = Reverb::new(out.rate, out.channels);
         Engine {
             rx,
             shared,
@@ -241,6 +249,8 @@ impl Engine {
             crossfade_ms: 0,
             gapless: true,
             eq,
+            reverb,
+            effects: Effects::default(),
             state: PlayState::Stopped,
             ending: false,
             paused_since: None,
@@ -403,6 +413,20 @@ impl Engine {
             Command::Eq(s) => self.eq.set(s),
             Command::Crossfade(ms) => self.crossfade_ms = ms.min(12_000),
             Command::Gapless(on) => self.gapless = on,
+            Command::Effects(fx) => {
+                let respeed = fx.speed_permille() != self.effects.speed_permille();
+                self.effects = fx;
+                self.reverb.set_mix(fx.reverb);
+                // A new speed needs a new resampler: reopen where the listener is.
+                if respeed && self.cur.is_some() {
+                    let (pos, _) = self.heard();
+                    let play = self.state == PlayState::Playing;
+                    self.sync_queue_to_heard();
+                    self.load_current(pos, play);
+                } else {
+                    self.publish();
+                }
+            }
             Command::Stop => self.stop(),
             Command::Shutdown => {}
         }
@@ -459,7 +483,8 @@ impl Engine {
     }
 
     fn open(&mut self, track: &Track, qpos: usize) -> Option<Active> {
-        match TrackSource::open(track, self.out.rate, self.out.channels) {
+        let speed = self.effects.speed_permille();
+        match TrackSource::open(track, self.out.rate, self.out.channels, speed) {
             Ok(src) => {
                 self.failures = 0;
                 Some(Active {
@@ -467,6 +492,7 @@ impl Engine {
                     track: track.clone(),
                     qpos,
                     frames: 0,
+                    speed,
                 })
             }
             Err(e) => {
@@ -490,6 +516,7 @@ impl Engine {
         self.xf_pos = None;
         self.ending = false;
         self.eq.reset();
+        self.reverb.reset();
         self.state = PlayState::Loading;
         self.publish();
         loop {
@@ -502,7 +529,7 @@ impl Engine {
                 let mut offset = 0;
                 if position_ms > 0 {
                     offset = a.src.seek(position_ms);
-                    a.frames = offset * self.rate() as u64 / 1000;
+                    a.frames = offset * self.rate() as u64 / a.speed.max(1) as u64;
                 }
                 self.segments.push_back(Segment {
                     start: 0,
@@ -675,6 +702,7 @@ impl Engine {
 
     fn push_buf(&mut self) {
         self.eq.process(&mut self.buf);
+        self.reverb.process(&mut self.buf);
         let ch = self.out.channels;
         let mut slice = &self.buf[..];
         while !slice.is_empty() {
@@ -712,7 +740,8 @@ impl Engine {
         match self.segments.iter().rposition(|s| s.start <= consumed) {
             Some(i) => {
                 let s = &self.segments[i];
-                (s.offset_ms + (consumed - s.start) * 1000 / rate, Some(i))
+                let speed = self.effects.speed_permille() as u64;
+                (s.offset_ms + (consumed - s.start) * speed / rate, Some(i))
             }
             None => (
                 self.segments.front().map(|s| s.offset_ms).unwrap_or(0),
@@ -776,6 +805,7 @@ impl Engine {
         s.repeat = self.queue.repeat;
         s.crossfade_ms = self.crossfade_ms;
         s.gapless = self.gapless;
+        s.effects = self.effects;
         if &s.eq != self.eq.settings() {
             s.eq = self.eq.settings().clone();
         }

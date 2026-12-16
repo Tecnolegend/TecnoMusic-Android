@@ -46,6 +46,22 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Some("search") if args.get(1).map(String::as_str) == Some("all") => {
+            let q = args.get(2).context("query?")?;
+            let (res, errors) = providers::search_all(&Provider::ALL, &keys, q, 12);
+            for t in &res {
+                println!(
+                    "{:>6}  {} — {}  ({}, pop {})",
+                    t.duration_label(),
+                    t.title,
+                    t.artist,
+                    t.provider.map(|p| p.as_str()).unwrap_or("-"),
+                    t.popularity
+                );
+            }
+            println!("{} results; errors: {errors:?}", res.len());
+            Ok(())
+        }
         Some(cmd @ ("search" | "trending")) => {
             let p = Provider::parse(args.get(1).context("provider?")?)
                 .context("jamendo | audius | archive")?;
@@ -65,6 +81,26 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("{} results", res.len());
+            Ok(())
+        }
+        Some("meta") => {
+            let title = args.get(1).context("title?")?;
+            let artist = args.get(2).map(String::as_str).unwrap_or("");
+            let m = tecno_core::meta::find_recording(title, artist)?;
+            println!("{m:?}");
+            if let Some(rg) = m.as_ref().and_then(|m| m.release_group.clone()) {
+                let dir = std::env::temp_dir().join("tm-art");
+                std::fs::create_dir_all(&dir)?;
+                println!("cover: {:?}", tecno_core::meta::fetch_cover(&rg, &dir));
+            }
+            let lib = tecno_core::library::Library::open_in_memory()?;
+            let mut t = tecno_core::Track::new("cli:x", title.as_str(), "/x");
+            t.artist = artist.to_string();
+            let l = tecno_core::meta::lyrics(&t, &lib, &std::env::temp_dir().join("tm-lyrics"));
+            println!(
+                "lyrics: {:?}",
+                l.map(|s| s.lines().take(2).collect::<Vec<_>>().join(" / "))
+            );
             Ok(())
         }
         Some("offline-check") => {

@@ -40,6 +40,7 @@ class PlaybackService : Service() {
 
     private var current: NowPlaying? = null
     private var art: Pair<String, Bitmap?>? = null
+    private var fallback: Bitmap? = null
     private var wasPlaying = false
     private var resumeOnGain = false
     private var noisyRegistered = false
@@ -220,7 +221,16 @@ class PlaybackService : Service() {
         lock.acquire(WAKE_LOCK_MS)
     }
 
-    private fun artwork(path: String): Bitmap? {
+    /** The song's cover, or the TecnoMusic logo, so the lock screen, the
+     *  notification and the system's media pill never show a blank tile. */
+    private fun artwork(path: String): Bitmap? = coverOf(path) ?: fallbackArt()
+
+    private fun fallbackArt(): Bitmap? =
+        fallback ?: runCatching { BitmapFactory.decodeResource(resources, R.drawable.tm_art_fallback) }
+            .getOrNull()
+            .also { fallback = it }
+
+    private fun coverOf(path: String): Bitmap? {
         if (path.isEmpty()) return null
         art?.let { (p, bmp) -> if (p == path) return bmp }
         val bmp = runCatching {
