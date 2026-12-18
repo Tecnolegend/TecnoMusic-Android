@@ -8,7 +8,8 @@ report (`cargo about`) and a `cargo deny` licence gate are planned.
 | Component | Version | Licence | Use |
 |---|---|---|---|
 | [Dioxus](https://github.com/DioxusLabs/dioxus) (+ dioxus-desktop/wry/tao) | 0.7.10 | MIT OR Apache-2.0 | UI framework (WebView renderer) |
-| [Symphonia](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 | Decoding MP3, FLAC, Ogg Vorbis, WAV, AAC/M4A (unmodified; source at crates.io) |
+| [Symphonia](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 | Decoding MP3, FLAC, Ogg Vorbis, WAV, AAC/M4A, ALAC, WebM/MKV (unmodified; source at crates.io) |
+| [libopus](https://opus-codec.org) via symphonia-adapter-libopus 0.3.0 | 0.3.0 | BSD-3-Clause (libopus), MIT/Apache-2.0 (adapter) | Decoding Opus audio |
 | [cpal](https://github.com/RustAudio/cpal) | 0.18.2 | Apache-2.0 | Audio output (AAudio on Android) |
 | [rubato](https://github.com/HEnquist/rubato) + audioadapter-buffers | 5.1.1 / 5.2.0 | MIT | Sample-rate conversion |
 | [rtrb](https://github.com/mgeier/rtrb) | 0.4.1 | MIT OR Apache-2.0 | Lock-free ring buffer to the audio callback |

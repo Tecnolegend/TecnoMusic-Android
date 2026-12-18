@@ -10,8 +10,8 @@ use lofty::tag::ItemKey;
 use crate::library::Library;
 use crate::model::{Source, Track, fnv1a};
 
-pub const AUDIO_EXTENSIONS: [&str; 10] = [
-    "mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "mp4", "aiff",
+pub const AUDIO_EXTENSIONS: [&str; 11] = [
+    "mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "aiff", "webm", "mka",
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -73,7 +73,15 @@ pub fn scan(
                 }
                 if matches!(
                     name.as_ref(),
-                    "Notifications" | "Ringtones" | "Alarms" | "Android"
+                    "Notifications"
+                        | "Ringtones"
+                        | "Alarms"
+                        | "Android"
+                        | "DCIM"
+                        | "Movies"
+                        | "Pictures"
+                        | "Screenshots"
+                        | "Screen recordings"
                 ) {
                     return false;
                 }
@@ -117,6 +125,7 @@ pub fn scan(
     if source == Source::Local {
         mark_sound_packs(lib);
     }
+    lib.mark_duplicates();
     progress(report.seen);
     report
 }
@@ -137,6 +146,8 @@ pub fn is_clip(rel_path: &Path, duration_ms: u32) -> bool {
             CLIP_DIRS.contains(&n.as_str())
                 || n.contains("voice note")
                 || n.contains("whatsapp audio")
+                || n.contains("recording")
+                || n.contains("voice recorder")
         })
     });
     let stem = rel_path
@@ -498,6 +509,46 @@ mod tests {
         lib.upsert(&song, 0, 0).unwrap();
         mark_sound_packs(&lib);
         assert_eq!(lib.count(None), 1, "only the real song stays visible");
+    }
+
+    #[test]
+    fn copies_of_one_song_show_once() {
+        let lib = Library::open_in_memory().unwrap();
+        let mk = |id: &str, title: &str, loc: &str, ms: u32| {
+            let mut t = Track::new(id, title, loc);
+            t.duration_ms = ms;
+            t
+        };
+        lib.upsert(
+            &mk("a", "Sahiba", "/Music/Sahiba.mp3", 200_000),
+            0,
+            5_000_000,
+        )
+        .unwrap();
+        lib.upsert(
+            &mk("b", "Sahiba", "/Download/Sahiba (1).mp3", 201_500),
+            0,
+            3_000_000,
+        )
+        .unwrap();
+        // Same title but a different length is another version, not a copy.
+        lib.upsert(
+            &mk("c", "Sahiba", "/Music/Sahiba long.mp3", 320_000),
+            0,
+            4_000_000,
+        )
+        .unwrap();
+        lib.upsert(&mk("d", "Other", "/Music/Other.mp3", 200_000), 0, 1_000_000)
+            .unwrap();
+        assert_eq!(lib.mark_duplicates(), 1);
+        let ids: Vec<String> = lib
+            .tracks(None, Default::default())
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert!(ids.contains(&"a".to_string()), "biggest copy is kept");
+        assert!(!ids.contains(&"b".to_string()));
+        assert!(ids.contains(&"c".to_string()) && ids.contains(&"d".to_string()));
     }
 
     #[test]

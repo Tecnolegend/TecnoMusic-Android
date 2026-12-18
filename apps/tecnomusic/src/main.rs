@@ -57,12 +57,20 @@ fn launch() {
             Config::new()
                 .with_window(window)
                 .with_background_color((5, 5, 6, 255))
+                .with_custom_head(tecno_ui::splash_head())
                 .with_menu(None),
         )
         .launch(tecno_ui::App);
 }
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(all(feature = "mobile", not(feature = "desktop")))]
+fn launch() {
+    dioxus::LaunchBuilder::mobile()
+        .with_cfg(dioxus::mobile::Config::new().with_custom_head(tecno_ui::splash_head()))
+        .launch(tecno_ui::App);
+}
+
+#[cfg(not(any(feature = "desktop", feature = "mobile")))]
 fn launch() {
     dioxus::launch(tecno_ui::App);
 }

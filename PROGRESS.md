@@ -1,6 +1,39 @@
 # TecnoMusic (Android + shared engine): progress
 
-## Status: Android v0.3.0
+## Status: Android v0.4.0
+
+### v0.4.0: fixes from the phone, red and black, whole-phone scan
+
+Bugs fixed:
+- **Category tiles felt dead.** Genre, mood and Live radio tiles now open instantly with a
+  loading state (skeleton rows, retry on failure) instead of waiting on the network first.
+- **"Couldn't play" songs.** Opus (WhatsApp voice, downloader apps), ALAC and WebM/MKV audio now
+  decode (libopus is bundled; Symphonia ALAC and MKV demuxers enabled). Streams that fail to
+  open are retried up to three times before the song is skipped.
+- **Duplicate songs.** Copies of one song in several folders (same title, length within 4 s)
+  are hidden, keeping the biggest file; a different length is kept as another version.
+- **Unstyled flash on start.** A black splash with the pulsing mark is injected before the first
+  paint and fades out once the stylesheet and fonts are ready.
+
+Changes:
+- Red and black everywhere. The UI takes the playing song's cover colour only when that colour
+  is clearly not red; greys and reds keep the brand look (`tint.rs`, `theme_hues`).
+- Header without a panel: mark + wordmark on a fade, glass only after scrolling.
+- Smoother player: one transform-only sheet (no overshoot, no live blur animation), staged
+  content, drag-down-to-close and swipe-up-to-open that follow the finger.
+- New motion: page slides, shelf cascades, nav indicator, heart pop, spring touch feedback.
+- Settings rebuilt: summary card, Sound / Library / Display / About. Accent picker, in-app
+  island and volume slider removed. The in-app Dynamic Island is gone (the optional pill over
+  other apps stays as "Floating player").
+- Scans the whole phone (internal storage + SD cards), skipping app data, camera, screenshot and
+  recording folders.
+- **Download all** on any playlist, mix, favourites, album or list; any streamed song can be
+  saved (its stream is stored when the catalogue has no separate download file). Live radio can't.
+- New: **8D audio** and **Bass boost** (also as presets), **Moods** (Chill, Focus, Workout,
+  Party, Late night, Sad, Sleep, Gaming) on Home and Search, **Car mode** (huge controls).
+- Not added: YouTube Music / ytmusicapi (unofficial API and stream extraction).
+
+### v0.3.0: live radio, inside the app
 
 ### v0.3.0: live radio, inside the app
 

@@ -19,6 +19,18 @@ use crate::net::HttpSource;
 
 const RESAMPLE_CHUNK: usize = 1024;
 
+/// Every codec Symphonia ships, plus Opus (WhatsApp voice, downloader apps).
+fn codecs() -> &'static symphonia::core::codecs::registry::CodecRegistry {
+    use std::sync::OnceLock;
+    static REG: OnceLock<symphonia::core::codecs::registry::CodecRegistry> = OnceLock::new();
+    REG.get_or_init(|| {
+        let mut r = symphonia::core::codecs::registry::CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut r);
+        r.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        r
+    })
+}
+
 pub struct TrackSource {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
@@ -95,7 +107,7 @@ impl TrackSource {
                 .map(|n| n * 1000 / src_rate.max(1) as u64)
                 .unwrap_or(0),
         };
-        let decoder = symphonia::default::get_codecs().make_audio_decoder(
+        let decoder = codecs().make_audio_decoder(
             &params,
             &AudioDecoderOptions::default(), /* gapless trimming is on by default */
         )?;

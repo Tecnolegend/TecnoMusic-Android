@@ -53,7 +53,7 @@ pub fn MiniPlayer() -> Element {
                 if dx < -60.0 { send(Command::Next); } else if dx > 60.0 { send(Command::Previous); }
             },
             Art { artwork: t.artwork.clone(), hues: t.art_hues }
-            div { class: "meta", b { "{t.title}" } small { "{t.artist}" } }
+            div { class: "meta", b { "{t.title}" } small { if t.is_live() { "LIVE · {t.album}" } else { "{t.artist}" } } }
             button { class: if fav { "icon-btn press heart on" } else { "icon-btn press heart" }, aria_label: "Favourite",
                 onclick: move |e| {
                     e.stop_propagation();
@@ -65,67 +65,6 @@ pub fn MiniPlayer() -> Element {
             }
             PlayPause { big: false }
             div { class: "prog", i { style: "--p:{p}" } }
-        }
-    }
-}
-
-#[component]
-pub fn Island() -> Element {
-    let app = use_app();
-    let st = app.status.read();
-    let mut open = app.island_open;
-    let mut nudge = use_signal(|| "");
-    let mut down_x = use_signal(|| 0.0f64);
-    let Some(t) = st.track.clone() else {
-        return rsx! {};
-    };
-    let playing = st.state == PlayState::Playing;
-    let p = if st.duration_ms > 0 {
-        st.position_ms as f64 / st.duration_ms as f64
-    } else {
-        0.0
-    };
-    let hidden = !app.settings.read().island || (app.player_open)();
-    let cls = format!(
-        "island{}{}{}",
-        if open() { " open" } else { "" },
-        if hidden { " hidden" } else { "" },
-        nudge()
-    );
-    rsx! {
-        div { class: "{cls}", role: "button", aria_label: "Now playing island",
-            onpointerdown: move |e| down_x.set(e.client_coordinates().x),
-            onpointerup: move |e| {
-                let dx = e.client_coordinates().x - down_x();
-                if dx.abs() > 50.0 {
-                    nudge.set(if dx < 0.0 { " nudge-l" } else { " nudge-r" });
-                    send(if dx < 0.0 { Command::Next } else { Command::Previous });
-                    spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(340)).await;
-                        nudge.set("");
-                    });
-                } else if !open() {
-                    open.set(true);
-                }
-            },
-            div { onclick: move |e| { if open() { e.stop_propagation(); open.set(false); let mut po = app.player_open; po.set(true); } },
-                Art { artwork: t.artwork.clone(), hues: t.art_hues }
-            }
-            div { class: "ix",
-                div { class: "r",
-                    div { style: "min-width:0;flex:1", onclick: move |_| open.set(false),
-                        div { class: "tt", "{t.title}" }
-                        div { class: "ta", "{t.artist}" }
-                    }
-                    div { class: "ctl",
-                        button { class: "icon-btn press", aria_label: "Previous", onclick: move |e| { e.stop_propagation(); send(Command::Previous); }, Ico { icon: Icon::Prev } }
-                        PlayPause { big: false }
-                        button { class: "icon-btn press", aria_label: "Next", onclick: move |e| { e.stop_propagation(); send(Command::Next); }, Ico { icon: Icon::Next } }
-                    }
-                }
-                div { class: "bar", i { style: "--p:{p}" } }
-            }
-            span { class: if playing { "eq" } else { "eq paused" }, i {} i {} i {} }
         }
     }
 }
@@ -175,7 +114,7 @@ pub fn FullPlayer() -> Element {
     let duration = st.duration_ms;
     let live = t.is_live();
     rsx! {
-        div { class: if paused { "player paused" } else { "player" }, style: "--a:{t.art_hues.0};--b:{t.art_hues.1}", aria_hidden: "{!(app.player_open)()}",
+        div { class: if paused { "player paused" } else { "player" }, aria_hidden: "{!(app.player_open)()}",
             if let Some(u) = wash_img {
                 div { class: "wash img", style: "background-image:url('{u}')" }
             } else {
@@ -241,6 +180,39 @@ pub fn FullPlayer() -> Element {
             }
             if !licence.is_empty() {
                 div { class: "attr", "{t.artist} · {licence}" }
+            }
+        }
+    }
+}
+
+/// Car mode: the song, a big progress bar and three huge buttons.
+#[component]
+pub fn CarMode() -> Element {
+    let app = use_app();
+    let st = app.status.read().clone();
+    let Some(t) = st.track.clone() else {
+        return rsx! {};
+    };
+    let p = if st.duration_ms > 0 {
+        st.position_ms as f64 / st.duration_ms as f64
+    } else {
+        0.0
+    };
+    let playing = st.state == PlayState::Playing;
+    rsx! {
+        div { class: "car", role: "dialog", aria_label: "Car mode",
+            button { class: "icon-btn press car-x", aria_label: "Close car mode", onclick: move |_| { let mut c = app.car; c.set(false); }, Ico { icon: Icon::Down } }
+            div { class: "car-art", Art { artwork: t.artwork.clone(), hues: t.art_hues } }
+            div { class: "car-title",
+                b { "{t.title}" }
+                small { if t.is_live() { "Live radio" } else { "{t.artist}" } }
+            }
+            div { class: "car-bar", i { style: "--p:{p}" } }
+            div { class: "car-ctl",
+                button { class: "press", aria_label: "Previous", onclick: move |_| send(Command::Previous), Ico { icon: Icon::Prev } }
+                button { class: if playing { "press big on" } else { "press big" }, aria_label: "Play or pause", onclick: move |_| send(Command::Toggle),
+                    Ico { icon: if playing { Icon::Pause } else { Icon::Play } } }
+                button { class: "press", aria_label: "Next", onclick: move |_| send(Command::Next), Ico { icon: Icon::Next } }
             }
         }
     }

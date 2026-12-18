@@ -62,6 +62,13 @@ pub enum Tab {
     Library,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BrowseKind {
+    Genre,
+    Radio,
+    Mood,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum View {
     Album(String),
@@ -70,6 +77,8 @@ pub enum View {
     Favourites,
     /// A titled list of songs (genre, shelf "Show all").
     Online(String, Vec<Track>),
+    /// A catalogue list fetched on open (genre, popular radio).
+    Browse(String, BrowseKind),
     /// A generated mix: title, subtitle, songs.
     Mix(String, String, Vec<Track>),
     Downloads,
@@ -102,9 +111,10 @@ pub struct AppState {
     /// Detail views pushed over the current tab.
     pub stack: Signal<Vec<View>>,
     pub player_open: Signal<bool>,
+    /// Car mode: one big screen with large controls.
+    pub car: Signal<bool>,
     pub sheet: Signal<Option<Sheet>>,
     pub dialog: Signal<Option<Dialog>>,
-    pub island_open: Signal<bool>,
     pub status: Signal<Status>,
     /// Seconds left on the sleep timer (`Some(0)`: end of song).
     pub sleep_left: Signal<Option<u64>>,
@@ -130,9 +140,9 @@ impl AppState {
             tab: Signal::new(Tab::Home),
             stack: Signal::new(Vec::new()),
             player_open: Signal::new(false),
+            car: Signal::new(false),
             sheet: Signal::new(None),
             dialog: Signal::new(None),
-            island_open: Signal::new(false),
             status: Signal::new(core.player.status()),
             online: Signal::new(!core.is_offline()),
             sleep_left: Signal::new(None),
@@ -164,8 +174,8 @@ impl AppState {
             self.dialog.set(None);
         } else if self.sheet.peek().is_some() {
             self.sheet.set(None);
-        } else if *self.island_open.peek() {
-            self.island_open.set(false);
+        } else if *self.car.peek() {
+            self.car.set(false);
         } else if *self.player_open.peek() {
             self.player_open.set(false);
         } else if !self.stack.peek().is_empty() {

@@ -2,7 +2,6 @@
 //! the listener's own shelves, all ranked by the on-device taste engine.
 
 use dioxus::prelude::*;
-use tecno_core::providers;
 use tecno_core::taste::{LocalFeed, Profile, Shelf, artist_key};
 use tecno_core::{Group, Track, background};
 
@@ -59,6 +58,13 @@ pub fn Home() -> Element {
     });
     rsx! {
         div { class: "hdr", h2 { class: "greet", "{greet}" } }
+        div { class: "chips moods-row",
+            for (name, _, _, a, _) in tecno_core::providers::MOODS {
+                button { key: "{name}", class: "chip press mood-chip", style: "--a:{a}",
+                    onclick: move |_| app.push(View::Browse(name.to_string(), crate::state::BrowseKind::Mood)),
+                    i {} "{name}" }
+            }
+        }
         if empty_lib && platform().name() == "android" && !platform().has_media_permission() {
             div { class: "callout glass-thin",
                 div { b { "Add your music" } small { "Let TecnoMusic find the songs on this phone." } }
@@ -140,32 +146,7 @@ fn FeedShelf(shelf: Shelf) -> Element {
     }
 }
 
-/// Opens a genre as a ranked list of songs from every catalogue.
+/// Opens a genre: the screen appears at once and fills in as results arrive.
 pub fn open_genre(app: crate::state::AppState, g: &'static str) {
-    spawn(async move {
-        if !*app.online.peek() {
-            app.toast("No connection");
-            return;
-        }
-        let keys = core().keys();
-        let provs = core().active_providers();
-        let res = background(move || {
-            let mut lists = Vec::new();
-            for p in provs {
-                if let Ok(v) = providers::genre(p, &keys, g, 25) {
-                    lists.push(v);
-                }
-            }
-            let mut all: Vec<Track> = lists.into_iter().flatten().collect();
-            all.sort_by_key(|t| std::cmp::Reverse(t.popularity));
-            all
-        })
-        .await
-        .unwrap_or_default();
-        if res.is_empty() {
-            app.toast(format!("Couldn't load {g} right now"));
-        } else {
-            app.push(View::Online(g.to_string(), res));
-        }
-    });
+    app.push(View::Browse(g.to_string(), crate::state::BrowseKind::Genre));
 }

@@ -120,8 +120,7 @@ fn TrackMenu(track: Track) -> Element {
     let fav = app.favs.read().contains(&t.id);
     let offline = !(app.online)();
     let downloaded = t.source == Source::Downloaded || app.downloaded.read().contains(&t.id);
-    let can_download =
-        t.source == Source::Online && t.download_allowed && !downloaded && !t.is_live();
+    let can_download = t.is_remote() && !downloaded && !t.is_live();
     let close = move || {
         let mut s = app.sheet;
         s.set(None);
@@ -146,6 +145,8 @@ fn TrackMenu(track: Track) -> Element {
                 div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
             }
             div { class: "body",
+                button { class: "menu-item", onclick: move |_| { let mut c = app.car; c.set(true); let mut s = app.sheet; s.set(None); let mut p = app.player_open; p.set(false); },
+                    Ico { icon: Icon::Car } "Car mode" }
                 if !t.is_live() {
                     button { class: "menu-item", onclick: move |_| app.start_radio(r.clone()),
                         Ico { icon: Icon::Radio } "Start radio" }
@@ -401,6 +402,16 @@ fn EffectsSheet() -> Element {
                     input { r#type: "range", min: "0", max: "70", step: "1", value: "{(fx.reverb * 100.0).round()}", aria_label: "Reverb",
                         oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.reverb = v / 100.0); } }
                 }
+                div { class: "set",
+                    div { b { "8D audio" } small { "{(fx.spatial * 100.0).round()}%" } }
+                    input { r#type: "range", min: "0", max: "100", step: "1", value: "{(fx.spatial * 100.0).round()}", aria_label: "8D audio",
+                        oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.spatial = v / 100.0); } }
+                }
+                div { class: "set",
+                    div { b { "Bass boost" } small { "{(fx.bass * 100.0).round()}%" } }
+                    input { r#type: "range", min: "0", max: "100", step: "1", value: "{(fx.bass * 100.0).round()}", aria_label: "Bass boost",
+                        oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.bass = v / 100.0); } }
+                }
                 button { class: "set", style: "width:100%;text-align:left", onclick: move |_| { let mut sh = app.sheet; sh.set(Some(Sheet::Equalizer)); },
                     div { b { "Equalizer" } small { if app.settings.read().eq.enabled { "On" } else { "Off" } } }
                     Ico { icon: Icon::Eq }
@@ -412,10 +423,22 @@ fn EffectsSheet() -> Element {
 
 fn fx_label(fx: tecno_core::player::dsp::Effects) -> String {
     let speed = (fx.speed * 100.0).round();
-    match (speed == 100.0, fx.reverb > 0.0) {
-        (true, false) => "As recorded".into(),
-        (true, true) => "Reverb".into(),
-        (false, false) => format!("{speed}% speed"),
-        (false, true) => format!("{speed}% speed, reverb"),
+    let mut parts = Vec::new();
+    if speed != 100.0 {
+        parts.push(format!("{speed}% speed"));
+    }
+    if fx.reverb > 0.0 {
+        parts.push("reverb".to_string());
+    }
+    if fx.spatial > 0.0 {
+        parts.push("circling".to_string());
+    }
+    if fx.bass > 0.0 {
+        parts.push("bass".to_string());
+    }
+    if parts.is_empty() {
+        "As recorded".into()
+    } else {
+        parts.join(", ")
     }
 }

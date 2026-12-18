@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
 use crate::queue::{Queue, Repeat};
-use dsp::{Effects, EqSettings, Equalizer, Reverb, crossfade_gains};
+use dsp::{BassBoost, Effects, EqSettings, Equalizer, Reverb, Spatial, crossfade_gains};
 use output::{Output, Shared};
 use source::TrackSource;
 
@@ -209,6 +209,8 @@ struct Engine {
     gapless: bool,
     eq: Equalizer,
     reverb: Reverb,
+    bass: BassBoost,
+    spatial: Spatial,
     effects: Effects,
     state: PlayState,
     ending: bool,
@@ -232,6 +234,8 @@ impl Engine {
         let (out, ring) = Output::open(Arc::clone(&shared));
         let eq = Equalizer::new(out.rate, out.channels);
         let reverb = Reverb::new(out.rate, out.channels);
+        let bass = BassBoost::new(out.rate, out.channels);
+        let spatial = Spatial::new(out.rate);
         Engine {
             rx,
             shared,
@@ -250,6 +254,8 @@ impl Engine {
             gapless: true,
             eq,
             reverb,
+            bass,
+            spatial,
             effects: Effects::default(),
             state: PlayState::Stopped,
             ending: false,
@@ -417,6 +423,8 @@ impl Engine {
                 let respeed = fx.speed_permille() != self.effects.speed_permille();
                 self.effects = fx;
                 self.reverb.set_mix(fx.reverb);
+                self.bass.set(fx.bass);
+                self.spatial.set(fx.spatial);
                 // A new speed needs a new resampler: reopen where the listener is.
                 if respeed && self.cur.is_some() {
                     let (pos, _) = self.heard();
@@ -484,7 +492,18 @@ impl Engine {
 
     fn open(&mut self, track: &Track, qpos: usize) -> Option<Active> {
         let speed = self.effects.speed_permille();
-        match TrackSource::open(track, self.out.rate, self.out.channels, speed) {
+        // Streaming hosts hiccup (a dead mirror behind a redirect, a reset
+        // connection): try a remote song a few times before giving up.
+        let tries = if track.is_remote() { 3 } else { 1 };
+        let mut opened = TrackSource::open(track, self.out.rate, self.out.channels, speed);
+        for _ in 1..tries {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            opened = TrackSource::open(track, self.out.rate, self.out.channels, speed);
+        }
+        match opened {
             Ok(src) => {
                 self.failures = 0;
                 Some(Active {
@@ -517,6 +536,8 @@ impl Engine {
         self.ending = false;
         self.eq.reset();
         self.reverb.reset();
+        self.bass.reset();
+        self.spatial.reset();
         self.state = PlayState::Loading;
         self.publish();
         loop {
@@ -706,7 +727,9 @@ impl Engine {
 
     fn push_buf(&mut self) {
         self.eq.process(&mut self.buf);
+        self.bass.process(&mut self.buf);
         self.reverb.process(&mut self.buf);
+        self.spatial.process(&mut self.buf, self.out.channels);
         let ch = self.out.channels;
         let mut slice = &self.buf[..];
         while !slice.is_empty() {

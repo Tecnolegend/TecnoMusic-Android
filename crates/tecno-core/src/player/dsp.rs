@@ -82,6 +82,25 @@ impl Biquad {
     }
 }
 
+impl Biquad {
+    /// RBJ cookbook low shelf (slope 1).
+    fn low_shelf(rate: f32, freq: f32, gain_db: f32) -> Self {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * (freq / rate).min(0.49);
+        let (sin, cos) = (w0.sin(), w0.cos());
+        let alpha = sin / 2.0 * 2f32.sqrt();
+        let t = 2.0 * a.sqrt() * alpha;
+        let a0 = (a + 1.0) + (a - 1.0) * cos + t;
+        Biquad {
+            b0: a * ((a + 1.0) - (a - 1.0) * cos + t) / a0,
+            b1: 2.0 * a * ((a - 1.0) - (a + 1.0) * cos) / a0,
+            b2: a * ((a + 1.0) - (a - 1.0) * cos - t) / a0,
+            a1: -2.0 * ((a - 1.0) + (a + 1.0) * cos) / a0,
+            a2: ((a + 1.0) + (a - 1.0) * cos - t) / a0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct State {
     x1: f32,
@@ -176,14 +195,24 @@ pub struct Effects {
     pub speed: f32,
     /// Reverb mix, 0..=1.
     pub reverb: f32,
+    /// 8D audio: how far the sound circles the head, 0..=1.
+    pub spatial: f32,
+    /// Bass boost, 0..=1.
+    pub bass: f32,
+}
+
+impl Effects {
+    pub const NONE: Effects = Effects {
+        speed: 1.0,
+        reverb: 0.0,
+        spatial: 0.0,
+        bass: 0.0,
+    };
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Effects {
-            speed: 1.0,
-            reverb: 0.0,
-        }
+        Effects::NONE
     }
 }
 
@@ -195,12 +224,13 @@ impl Effects {
 }
 
 /// Named effect presets shown in the player.
-pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
+pub const EFFECT_PRESETS: [(&str, Effects); 8] = [
     (
         "Off",
         Effects {
             speed: 1.0,
             reverb: 0.0,
+            ..Effects::NONE
         },
     ),
     (
@@ -208,6 +238,7 @@ pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
         Effects {
             speed: 0.85,
             reverb: 0.38,
+            ..Effects::NONE
         },
     ),
     (
@@ -215,6 +246,7 @@ pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
         Effects {
             speed: 1.25,
             reverb: 0.0,
+            ..Effects::NONE
         },
     ),
     (
@@ -222,6 +254,7 @@ pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
         Effects {
             speed: 1.12,
             reverb: 0.0,
+            ..Effects::NONE
         },
     ),
     (
@@ -229,6 +262,7 @@ pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
         Effects {
             speed: 1.0,
             reverb: 0.32,
+            ..Effects::NONE
         },
     ),
     (
@@ -236,6 +270,25 @@ pub const EFFECT_PRESETS: [(&str, Effects); 6] = [
         Effects {
             speed: 0.8,
             reverb: 0.5,
+            ..Effects::NONE
+        },
+    ),
+    (
+        "8D audio",
+        Effects {
+            speed: 1.0,
+            reverb: 0.12,
+            spatial: 0.9,
+            ..Effects::NONE
+        },
+    ),
+    (
+        "Bass boosted",
+        Effects {
+            speed: 1.0,
+            reverb: 0.0,
+            bass: 0.85,
+            ..Effects::NONE
         },
     ),
 ];
@@ -376,6 +429,138 @@ impl Reverb {
     }
 }
 
+/// Bass boost: a low shelf at 95 Hz, up to +11 dB, with a soft limiter.
+pub struct BassBoost {
+    rate: f32,
+    channels: usize,
+    amount: f32,
+    filter: Biquad,
+    states: Vec<State>,
+}
+
+impl BassBoost {
+    pub fn new(rate: u32, channels: usize) -> Self {
+        BassBoost {
+            rate: rate as f32,
+            channels,
+            amount: 0.0,
+            filter: Biquad::default(),
+            states: vec![State::default(); channels],
+        }
+    }
+
+    pub fn set(&mut self, amount: f32) {
+        self.amount = amount.clamp(0.0, 1.0);
+        self.filter = Biquad::low_shelf(self.rate, 95.0, 11.0 * self.amount);
+        if self.amount == 0.0 {
+            self.reset();
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.states.iter_mut().for_each(|s| *s = State::default());
+    }
+
+    pub fn process(&mut self, buf: &mut [f32]) {
+        if self.amount == 0.0 {
+            return;
+        }
+        let f = self.filter;
+        // Leave headroom for the boost.
+        let trim = 1.0 - 0.28 * self.amount;
+        for frame in buf.chunks_exact_mut(self.channels) {
+            for (c, sample) in frame.iter_mut().enumerate() {
+                let s = &mut self.states[c];
+                let x = *sample;
+                let y = f.b0 * x + f.b1 * s.x1 + f.b2 * s.x2 - f.a1 * s.y1 - f.a2 * s.y2;
+                s.x2 = s.x1;
+                s.x1 = x;
+                s.y2 = s.y1;
+                s.y1 = y;
+                *sample = (y * trim).clamp(-0.98, 0.98);
+            }
+        }
+    }
+}
+
+/// "8D" audio: the sound slowly circles the listener. Level and arrival
+/// time differ between the ears (pan + a sub-millisecond delay + a duller far
+/// ear), the cues the brain uses to place a sound.
+pub struct Spatial {
+    rate: f32,
+    depth: f32,
+    phase: f32,
+    delay: [Vec<f32>; 2],
+    idx: usize,
+    lp: [f32; 2],
+}
+
+const SPATIAL_DELAY: usize = 48;
+const SPATIAL_HZ: f32 = 0.11;
+
+impl Spatial {
+    pub fn new(rate: u32) -> Self {
+        Spatial {
+            rate: rate as f32,
+            depth: 0.0,
+            phase: 0.0,
+            delay: [vec![0.0; SPATIAL_DELAY + 2], vec![0.0; SPATIAL_DELAY + 2]],
+            idx: 0,
+            lp: [0.0; 2],
+        }
+    }
+
+    pub fn set(&mut self, depth: f32) {
+        self.depth = depth.clamp(0.0, 1.0);
+        if self.depth == 0.0 {
+            self.reset();
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.delay.iter_mut().for_each(|d| d.fill(0.0));
+        self.lp = [0.0; 2];
+    }
+
+    /// Interleaved stereo only; other layouts pass through.
+    pub fn process(&mut self, buf: &mut [f32], channels: usize) {
+        if self.depth == 0.0 || channels != 2 {
+            return;
+        }
+        let step = 2.0 * std::f32::consts::PI * SPATIAL_HZ / self.rate;
+        let len = SPATIAL_DELAY + 2;
+        for frame in buf.chunks_exact_mut(2) {
+            // Mono core keeps the vocals centred as they travel.
+            let mid = 0.5 * (frame[0] + frame[1]);
+            let side = 0.5 * (frame[0] - frame[1]);
+            self.phase += step;
+            if self.phase > 2.0 * std::f32::consts::PI {
+                self.phase -= 2.0 * std::f32::consts::PI;
+            }
+            // -1 = hard left, +1 = hard right.
+            let pos = self.phase.sin() * self.depth;
+            let ang = (pos + 1.0) * std::f32::consts::FRAC_PI_4;
+            let (gl, gr) = (ang.cos() * 2f32.sqrt(), ang.sin() * 2f32.sqrt());
+            let near = [mid * gl, mid * gr];
+            // The far ear hears it later and duller.
+            let lag = (pos.abs() * SPATIAL_DELAY as f32) as usize;
+            let far = if pos > 0.0 { 0 } else { 1 }; // left is far when sound is on the right
+            for (line, v) in self.delay.iter_mut().zip(near) {
+                line[self.idx] = v;
+            }
+            let read = (self.idx + len - lag) % len;
+            let mut out = near;
+            let delayed = self.delay[far][read];
+            let a = 0.35 + 0.5 * pos.abs();
+            self.lp[far] += (delayed - self.lp[far]) * (1.0 - a);
+            out[far] = self.lp[far];
+            frame[0] = out[0] + side;
+            frame[1] = out[1] - side;
+            self.idx = (self.idx + 1) % len;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,5 +632,68 @@ mod tests {
             let (a, b) = crossfade_gains(i as f32 / 10.0);
             assert!((a * a + b * b - 1.0).abs() < 1e-5);
         }
+    }
+
+    fn sine(freq: f32, rate: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .flat_map(|i| {
+                let v = 0.3 * (2.0 * std::f32::consts::PI * freq * i as f32 / rate).sin();
+                [v, v]
+            })
+            .collect()
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn bass_boost_lifts_lows_not_highs() {
+        let mut b = BassBoost::new(44_100, 2);
+        b.set(1.0);
+        let mut low = sine(60.0, 44_100.0, 20_000);
+        let mut high = sine(4_000.0, 44_100.0, 20_000);
+        let (l0, h0) = (rms(&low[8_000..]), rms(&high[8_000..]));
+        b.process(&mut low);
+        b.reset();
+        b.process(&mut high);
+        assert!(rms(&low[8_000..]) > l0 * 1.5, "60 Hz should be louder");
+        assert!(rms(&high[8_000..]) < h0 * 1.05, "4 kHz stays put");
+        assert!(low.iter().all(|x| x.abs() <= 0.98));
+    }
+
+    #[test]
+    fn spatial_moves_sound_between_ears_and_stays_bounded() {
+        let mut s = Spatial::new(44_100);
+        s.set(1.0);
+        // 9 s covers a full circle at 0.11 Hz.
+        let mut buf = sine(440.0, 44_100.0, 44_100 * 9);
+        s.process(&mut buf, 2);
+        let (mut lmax, mut rmax) = (0f32, 0f32);
+        let mut louder_left = 0usize;
+        let mut louder_right = 0usize;
+        for w in buf.chunks(4_410 * 2) {
+            let l: f32 = w.chunks_exact(2).map(|f| f[0] * f[0]).sum();
+            let r: f32 = w.chunks_exact(2).map(|f| f[1] * f[1]).sum();
+            if l > r * 1.5 {
+                louder_left += 1;
+            }
+            if r > l * 1.5 {
+                louder_right += 1;
+            }
+            lmax = lmax.max(l);
+            rmax = rmax.max(r);
+        }
+        assert!(
+            louder_left > 3 && louder_right > 3,
+            "it must travel both ways"
+        );
+        assert!(buf.iter().all(|x| x.abs() < 1.0));
+        // Off means untouched.
+        let mut a = sine(440.0, 44_100.0, 1_000);
+        let b = a.clone();
+        let mut off = Spatial::new(44_100);
+        off.process(&mut a, 2);
+        assert_eq!(a, b);
     }
 }

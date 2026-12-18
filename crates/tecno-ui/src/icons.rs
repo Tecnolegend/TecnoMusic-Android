@@ -34,7 +34,7 @@ pub enum Icon {
     Eq,
     Folder,
     Check,
-    Island,
+    Car,
     Radio,
     Timer,
     Sparkle,
@@ -117,8 +117,8 @@ impl Icon {
                 r#"<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>"#
             }
             Icon::Check => r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#,
-            Icon::Island => {
-                r#"<rect x="4" y="8.5" width="16" height="7" rx="3.5"/><circle cx="8" cy="12" r="1.3"/>"#
+            Icon::Car => {
+                r#"<path d="M4 16v-4l2-5h12l2 5v4M4 16h16M4 16v2.5M20 16v2.5M4 12h16"/><circle cx="7.5" cy="14.2" r=".6"/><circle cx="16.5" cy="14.2" r=".6"/>"#
             }
             Icon::Radio => {
                 r#"<circle cx="12" cy="12" r="2"/><path d="M8.2 8.2a5.4 5.4 0 0 0 0 7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6M5.4 5.4a9.3 9.3 0 0 0 0 13.2M18.6 5.4a9.3 9.3 0 0 1 0 13.2"/>"#

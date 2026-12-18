@@ -116,6 +116,12 @@ impl Library {
                  CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, at INTEGER NOT NULL, ok INTEGER NOT NULL);",
             )?;
         }
+        let has_dup: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='dup'")?
+            .exists([])?;
+        if !has_dup {
+            conn.execute_batch("ALTER TABLE tracks ADD COLUMN dup INTEGER NOT NULL DEFAULT 0;")?;
+        }
         if version < 2 {
             // v2 reads tags, durations and clips better: re-read every local file once.
             conn.execute("UPDATE tracks SET mtime=0 WHERE source='local'", [])?;
@@ -241,10 +247,64 @@ impl Library {
     /// SQL condition hiding clips when that setting is on.
     fn vis(&self) -> &'static str {
         if self.hide_clips.load(Ordering::Relaxed) {
-            "clip=0"
+            "clip=0 AND dup=0"
         } else {
-            "1"
+            "dup=0"
         }
+    }
+
+    /// Hides extra copies of the same song (same title, about the same
+    /// length) kept in several folders, keeping the biggest file of each.
+    /// Returns how many copies are hidden.
+    pub fn mark_duplicates(&self) -> usize {
+        let rows: Vec<(String, String, i64, i64)> = {
+            let c = self.conn.lock();
+            let Ok(mut st) = c.prepare(
+                "SELECT id, title, duration_ms, size FROM tracks
+                 WHERE source IN ('local','downloaded') AND clip=0",
+            ) else {
+                return 0;
+            };
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map(|it| it.flatten().collect())
+                .unwrap_or_default()
+        };
+        let mut groups: std::collections::HashMap<String, Vec<(String, i64, i64)>> =
+            Default::default();
+        for (id, title, dur, size) in rows {
+            let key = crate::providers::normalize(&title);
+            if key.len() < 3 {
+                continue;
+            }
+            groups.entry(key).or_default().push((id, dur, size));
+        }
+        let mut hide = Vec::new();
+        for (_, mut g) in groups {
+            if g.len() < 2 {
+                continue;
+            }
+            // Biggest first (best quality), id as a stable tie-break.
+            g.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+            let mut kept: Vec<i64> = Vec::new();
+            for (id, dur, _) in g {
+                if kept
+                    .iter()
+                    .any(|k| *k == 0 || dur == 0 || (k - dur).abs() <= 4_000)
+                {
+                    hide.push(id);
+                } else {
+                    kept.push(dur);
+                }
+            }
+        }
+        let mut c = self.conn.lock();
+        let Ok(tx) = c.transaction() else { return 0 };
+        let _ = tx.execute("UPDATE tracks SET dup=0 WHERE dup<>0", []);
+        for id in &hide {
+            let _ = tx.execute("UPDATE tracks SET dup=1 WHERE id=?1", [id]);
+        }
+        let _ = tx.commit();
+        hide.len()
     }
 
     pub fn set_hide_clips(&self, hide: bool) {

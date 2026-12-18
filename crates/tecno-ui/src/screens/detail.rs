@@ -4,7 +4,7 @@ use tecno_core::Track;
 use crate::ScrollTop;
 use crate::components::{Art, Empty, TrackList, VirtualTrackList};
 use crate::icons::{Ico, Icon};
-use crate::state::{Dialog, View, core, use_app};
+use crate::state::{BrowseKind, Dialog, View, core, use_app};
 
 #[component]
 pub fn Detail(view: View) -> Element {
@@ -33,6 +33,9 @@ pub fn Detail(view: View) -> Element {
         View::Artist(a) => (a.clone(), "Artist".to_string(), true),
         View::Playlist(_, n) => (n.clone(), "Playlist".to_string(), false),
         View::Favourites => ("Liked Songs".to_string(), "Playlist".to_string(), false),
+        View::Online(t, l) if l.first().is_some_and(|x| x.is_live()) => {
+            (t.clone(), "Live stations".to_string(), false)
+        }
         View::Online(t, _) => (t.clone(), "Playlist".to_string(), false),
         View::Mix(t, sub, _) => (t.clone(), sub.clone(), false),
         _ => (String::new(), String::new(), false),
@@ -59,6 +62,15 @@ pub fn Detail(view: View) -> Element {
         None
     };
     let title2 = title.clone();
+    let live_list = first.as_ref().is_some_and(|t| t.is_live());
+    let to_save = {
+        let saved = app.downloaded.read();
+        tracks
+            .read()
+            .iter()
+            .filter(|t| t.is_remote() && !t.is_live() && !saved.contains(&t.id))
+            .count()
+    };
     rsx! {
         div { class: if round { "detail round" } else { "detail" },
             if matches!(view, View::Favourites) {
@@ -73,10 +85,22 @@ pub fn Detail(view: View) -> Element {
                 Art { artwork, hues }
             }
             h2 { "{title}" }
-            p { if mins > 0 { "{subtitle} · {n} songs · {mins} min" } else { "{subtitle} · {n} songs" } }
+            p { if mins > 0 { "{subtitle} · {n} songs · {mins} min" } else if live_list { "{subtitle} · {n} stations" } else { "{subtitle} · {n} songs" } }
             div { class: "actions",
                 button { class: "icon-btn press glass-thin", aria_label: "Shuffle", disabled: n == 0, onclick: move |_| core().shuffle_play(&tracks.read()), Ico { icon: Icon::Shuffle } }
                 button { class: "fab press", aria_label: "Play", disabled: n == 0, onclick: move |_| { core().set_shuffle(false); app.play(&tracks.read(), 0); }, Ico { icon: Icon::Play } }
+                if to_save > 0 {
+                    button { class: "icon-btn press glass-thin dl-all", aria_label: "Download all",
+                        onclick: move |_| {
+                            if !*app.online.peek() { app.toast("No connection"); return; }
+                            let list = tracks.read().clone();
+                            let (queued, _) = core().download_all(&list);
+                            app.toast(if queued == 0 { "Nothing new to download".to_string() } else { format!("Downloading {queued} songs") });
+                        },
+                        Ico { icon: Icon::Download }
+                        small { "{to_save}" }
+                    }
+                }
                 if let Some(id) = playlist_id {
                     button { class: "icon-btn press glass-thin", aria_label: "Rename",
                         onclick: move |_| { let mut d = app.dialog; d.set(Some(Dialog::RenamePlaylist(id, title2.clone()))); },
@@ -104,10 +128,99 @@ pub fn view_title(v: &View) -> String {
         View::Album(a) | View::Artist(a) => a.clone(),
         View::Playlist(_, n) => n.clone(),
         View::Favourites => "Liked Songs".into(),
-        View::Online(t, _) | View::Mix(t, _, _) => t.clone(),
+        View::Online(t, _) | View::Mix(t, _, _) | View::Browse(t, _) => t.clone(),
         View::Downloads => "Downloads".into(),
         View::Stats => "Your listening".into(),
         View::Credits => "Licences and credits".into(),
         View::Settings => "Settings".into(),
+    }
+}
+
+/// A catalogue list that loads after the screen opens, so a tap always
+/// answers at once instead of waiting on the network.
+#[component]
+pub fn BrowseView(title: String, kind: BrowseKind) -> Element {
+    let app = use_app();
+    let mut attempt = use_signal(|| 0u32);
+    let t = title.clone();
+    let res = use_resource(move || {
+        let t = t.clone();
+        let _ = attempt();
+        async move {
+            if !*app.online.peek() {
+                return None;
+            }
+            tecno_core::background(move || load_browse(&t, kind)).await
+        }
+    });
+    let loaded = res.read().clone();
+    match loaded {
+        Some(Some(list)) if !list.is_empty() => {
+            rsx! { Detail { view: View::Online(title.clone(), list) } }
+        }
+        Some(_) => rsx! {
+            Empty { icon: Icon::Search, title: "Couldn't load this right now".to_string(),
+                body: if (app.online)() { "Check your connection and try again.".to_string() } else { "You're offline.".to_string() } }
+            div { class: "center-actions",
+                button { class: "pill-btn press", onclick: move |_| attempt.set(attempt() + 1), "Try again" }
+            }
+        },
+        None => rsx! {
+            div { class: "detail",
+                div { class: "art skeleton big-skel" }
+                h2 { "{title}" }
+                p { class: "loading-line", i {} "Loading" }
+            }
+            div { class: "rows",
+                for i in 0..7 { div { key: "{i}", class: "row skel-row", div { class: "art skeleton" } div { class: "meta", i { class: "skeleton" } i { class: "skeleton", style: "width:40%" } } } }
+            }
+        },
+    }
+}
+
+fn load_browse(title: &str, kind: BrowseKind) -> Vec<Track> {
+    use tecno_core::providers;
+    match kind {
+        BrowseKind::Radio => providers::radio::popular(40).unwrap_or_default(),
+        BrowseKind::Mood => {
+            let keys = core().keys();
+            let provs = core().active_providers();
+            let mut all: Vec<Track> = std::thread::scope(|s| {
+                let hs: Vec<_> = provs
+                    .iter()
+                    .map(|p| {
+                        let (keys, p) = (&keys, *p);
+                        s.spawn(move || providers::mood(p, keys, title, 25).unwrap_or_default())
+                    })
+                    .collect();
+                hs.into_iter()
+                    .flat_map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            all.sort_by_key(|t| std::cmp::Reverse(t.popularity));
+            let mut seen = std::collections::HashSet::new();
+            all.retain(|t| seen.insert(providers::normalize(&format!("{} {}", t.artist, t.title))));
+            all
+        }
+        BrowseKind::Genre => {
+            let keys = core().keys();
+            let provs = core().active_providers();
+            let mut all: Vec<Track> = std::thread::scope(|s| {
+                let hs: Vec<_> = provs
+                    .iter()
+                    .map(|p| {
+                        let (keys, p) = (&keys, *p);
+                        s.spawn(move || providers::genre(p, keys, title, 25).unwrap_or_default())
+                    })
+                    .collect();
+                hs.into_iter()
+                    .flat_map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            all.sort_by_key(|t| std::cmp::Reverse(t.popularity));
+            let mut seen = std::collections::HashSet::new();
+            all.retain(|t| seen.insert(providers::normalize(&format!("{} {}", t.artist, t.title))));
+            all
+        }
     }
 }

@@ -151,9 +151,16 @@ pub fn Search() -> Element {
                 }
             }
             if is_online {
+                div { class: "sec", h3 { "Moods" } }
+                div { class: "moods",
+                    for (m, _, _, a, b) in tecno_core::providers::MOODS {
+                        button { key: "{m}", class: "mood press", style: "--a:{a};--b:{b}",
+                            onclick: move |_| app.push(crate::state::View::Browse(m.to_string(), crate::state::BrowseKind::Mood)), "{m}" }
+                    }
+                }
                 div { class: "sec", h3 { "Browse all" } }
                 div { class: "moods",
-                    button { key: "live-radio", class: "mood press", style: "--a:#e22134;--b:#7a0c1c", onclick: move |_| open_live_radio(app), "Live radio" }
+                    button { key: "live-radio", class: "mood press", style: "--a:355;--b:340", onclick: move |_| open_live_radio(app), "Live radio" }
                     for (g, a, b) in GENRES {
                         button { key: "{g}", class: "mood press", style: "--a:{a};--b:{b}", onclick: move |_| open_genre(app, g), "{g}" }
                     }
@@ -195,20 +202,10 @@ pub fn Search() -> Element {
 
 /// Opens the list of popular live stations.
 fn open_live_radio(app: crate::state::AppState) {
-    spawn(async move {
-        if !*app.online.peek() {
-            app.toast("No connection");
-            return;
-        }
-        let list = background(|| providers::radio::popular(40).unwrap_or_default())
-            .await
-            .unwrap_or_default();
-        if list.is_empty() {
-            app.toast("Couldn't load live radio right now");
-        } else {
-            app.push(crate::state::View::Online("Live radio".to_string(), list));
-        }
-    });
+    app.push(crate::state::View::Browse(
+        "Live radio".to_string(),
+        crate::state::BrowseKind::Radio,
+    ));
 }
 
 /// The search box is uncontrolled (so fast typing never loses letters);

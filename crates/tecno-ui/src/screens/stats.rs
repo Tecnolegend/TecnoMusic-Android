@@ -103,7 +103,7 @@ pub fn StatsView() -> Element {
 }
 
 /// Open services and assets TecnoMusic uses, with their terms.
-const CREDITS: [(&str, &str); 9] = [
+const CREDITS: [(&str, &str); 10] = [
     (
         "Jamendo",
         "Creative Commons music via the official Jamendo API. Each song keeps its own CC licence.",
@@ -130,6 +130,7 @@ const CREDITS: [(&str, &str); 9] = [
         "Community directory of live internet radio stations.",
     ),
     ("Inter typeface", "SIL Open Font License 1.1."),
+    ("Opus codec", "Opus decoding by libopus (BSD-3-Clause)."),
     (
         "Open-source software",
         "Rust, Dioxus, Symphonia, cpal, rubato, SQLite and others under MIT, Apache-2.0 and similar licences.",

@@ -53,8 +53,6 @@ pub struct Settings {
     pub accent: String,
     /// Dynamic Island over other apps (Android overlay). Off by default.
     pub island_overlay: bool,
-    /// In-app Dynamic Island.
-    pub island: bool,
     /// Show short clips and sound effects in the library.
     pub show_clips: bool,
     pub volume: f32,
@@ -74,7 +72,6 @@ impl Default for Settings {
             reduce_effects: false,
             accent: "#E5171F".into(),
             island_overlay: false,
-            island: true,
             show_clips: false,
             volume: 1.0,
             shuffle: false,
@@ -340,7 +337,25 @@ impl Core {
     }
 
     pub fn download(&self, t: &Track) -> Result<(), crate::downloads::DownloadError> {
-        self.downloads.enqueue(&self.lib, t)
+        self.downloads.enqueue_stream(&self.lib, t)
+    }
+
+    /// Queues every streamed song in `tracks` that isn't saved yet. Returns
+    /// (queued, already saved or not downloadable).
+    pub fn download_all(&self, tracks: &[Track]) -> (usize, usize) {
+        let (mut queued, mut skipped) = (0, 0);
+        for t in tracks {
+            match self.download(t) {
+                Ok(()) => queued += 1,
+                Err(_) => skipped += 1,
+            }
+        }
+        (queued, skipped)
+    }
+
+    /// Hue (0..360) of the track's cover when it is clearly coloured. Blocking.
+    pub fn art_hue(&self, t: &Track) -> Option<u16> {
+        crate::tint::track_hue(t)
     }
 
     pub fn delete_download(&self, t: &Track) {

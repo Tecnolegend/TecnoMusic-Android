@@ -66,9 +66,14 @@ object TecnoBridge {
     fun attach(activity: MainActivity) {
         app = activity.applicationContext
         this.activity = WeakReference(activity)
-        val music = listOf(Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_DOWNLOADS)
-            .map { Environment.getExternalStoragePublicDirectory(it).absolutePath }
-            .joinToString("|")
+        // The whole phone: internal storage plus any SD card or USB drive. The
+        // scanner skips app data, camera and screenshot folders and hides
+        // duplicate copies and sound effects.
+        val roots = mutableListOf(Environment.getExternalStorageDirectory())
+        java.io.File("/storage").listFiles()?.forEach {
+            if (it.isDirectory && it.canRead() && it.name != "emulated" && it.name != "self") roots.add(it)
+        }
+        val music = roots.map { it.absolutePath }.joinToString("|")
         val downloads = app.filesDir.resolve("downloads").apply { mkdirs() }
         nativeInit(
             app.filesDir.absolutePath,

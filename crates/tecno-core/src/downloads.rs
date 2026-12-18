@@ -97,6 +97,21 @@ impl Downloads {
         Ok(())
     }
 
+    /// Queues a streamed song for offline listening. Where the catalogue
+    /// offers no separate download file, the song's own stream is saved. For
+    /// private use: the app keeps the licence shown with each song.
+    pub fn enqueue_stream(&self, lib: &Library, t: &Track) -> Result<(), DownloadError> {
+        if t.is_live() || !t.is_remote() {
+            return Err(DownloadError::NotAllowed);
+        }
+        let mut t = t.clone();
+        if !t.download_allowed || t.download_url.is_none() {
+            t.download_url = Some(t.location.clone());
+            t.download_allowed = true;
+        }
+        self.enqueue(lib, &t)
+    }
+
     pub fn jobs(&self) -> Vec<Job> {
         self.jobs.lock().iter().cloned().collect()
     }
@@ -266,6 +281,28 @@ mod tests {
             Err(DownloadError::NotAllowed)
         ));
         assert!(d.jobs().is_empty());
+    }
+
+    #[test]
+    fn any_streamed_song_can_be_saved_but_not_radio() {
+        let lib = Arc::new(Library::open_in_memory().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let d = Downloads::start(
+            Arc::clone(&lib),
+            dir.path().join("dl"),
+            dir.path().join("art"),
+        );
+        let mut t = Track::new("jamendo:2", "y", "https://example.invalid/stream");
+        t.download_allowed = false;
+        assert!(d.enqueue_stream(&lib, &t).is_ok());
+        assert_eq!(d.jobs().len(), 1);
+        let radio = Track::new("radio:x", "FM", "https://example.invalid/live");
+        assert!(matches!(
+            d.enqueue_stream(&lib, &radio),
+            Err(DownloadError::NotAllowed)
+        ));
+        let local = Track::new("local:1", "l", "/music/a.mp3");
+        assert!(d.enqueue_stream(&lib, &local).is_err());
     }
 
     #[test]

@@ -53,6 +53,32 @@ pub const GENRES: [(&str, u16, u16); 10] = [
     ("Metal", 350, 0),
 ];
 
+/// Moods on Home and Search: (name, Jamendo/Archive tag, Audius genre, hue, hue).
+pub const MOODS: [(&str, &str, &str, u16, u16); 8] = [
+    ("Chill", "chillout", "Downtempo", 195, 230),
+    ("Focus", "ambient", "Ambient", 215, 260),
+    ("Workout", "electronic", "Electro", 12, 350),
+    ("Party", "dance", "House", 320, 280),
+    ("Late night", "synthwave", "Vaporwave", 275, 330),
+    ("Sad", "piano", "Acoustic", 225, 250),
+    ("Sleep", "relaxation", "Ambient", 240, 200),
+    ("Gaming", "chiptune", "Trap", 130, 170),
+];
+
+/// Songs for a mood from one catalogue.
+pub fn mood(p: Provider, keys: &Keys, mood: &str, limit: usize) -> NetResult<Vec<Track>> {
+    let (_, tag, genre, _, _) = MOODS
+        .iter()
+        .find(|m| m.0.eq_ignore_ascii_case(mood))
+        .copied()
+        .ok_or_else(|| NetError::Decode(format!("unknown mood {mood}")))?;
+    match p {
+        Provider::Jamendo => jamendo::trending(keys, Some(tag), limit),
+        Provider::Audius => audius::trending(keys, Some(genre), limit),
+        Provider::InternetArchive => archive::popular(Some(tag), limit),
+    }
+}
+
 pub fn search(p: Provider, keys: &Keys, q: &str, limit: usize) -> NetResult<Vec<Track>> {
     match p {
         Provider::Jamendo => jamendo::search(keys, q, limit),
