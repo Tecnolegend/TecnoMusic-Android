@@ -36,11 +36,7 @@ pub fn MiniPlayer() -> Element {
     let Some(t) = st.track.clone() else {
         return rsx! {};
     };
-    let p = if st.duration_ms > 0 {
-        st.position_ms as f64 / st.duration_ms as f64
-    } else {
-        0.0
-    };
+    let duration = st.duration_ms;
     let fav = app.favs.read().contains(&t.id);
     let t2 = t.clone();
     let mut down_x = use_signal(|| 0.0f64);
@@ -64,28 +60,61 @@ pub fn MiniPlayer() -> Element {
                 Ico { icon: if fav { Icon::HeartFill } else { Icon::Heart } }
             }
             PlayPause { big: false }
-            div { class: "prog", i { style: "--p:{p}" } }
+            Progress { duration }
         }
+    }
+}
+
+/// The mini player's thin progress line: the only part that follows the clock.
+#[component]
+fn Progress(duration: u64) -> Element {
+    let app = use_app();
+    let p = if duration > 0 {
+        ((app.position)() as f64 / duration as f64).min(1.0)
+    } else {
+        0.0
+    };
+    rsx! { div { class: "prog", i { style: "--p:{p}" } } }
+}
+
+/// Seek bar and times. Reads the clock itself so the rest of the player does not.
+#[component]
+fn Scrub(duration: u64) -> Element {
+    let app = use_app();
+    let mut dragging = use_signal(|| None::<f64>);
+    let pos = dragging()
+        .map(|f| (f * duration as f64) as u64)
+        .unwrap_or_else(|| (app.position)());
+    let p = if duration > 0 {
+        (pos as f64 / duration as f64).min(1.0)
+    } else {
+        0.0
+    };
+    rsx! {
+        div { class: "scrub", style: "--p:{p}",
+            div { class: "track", i {} }
+            div { class: "knob" }
+            input { r#type: "range", min: "0", max: "1000", value: "{(p * 1000.0) as u32}", aria_label: "Seek",
+                oninput: move |e| dragging.set(Some(e.value().parse::<f64>().unwrap_or(0.0) / 1000.0)),
+                onchange: move |e| {
+                    let f = e.value().parse::<f64>().unwrap_or(0.0) / 1000.0;
+                    send(Command::Seek((f * duration as f64) as u64));
+                    dragging.set(None);
+                },
+            }
+        }
+        div { class: "times", span { "{fmt_ms(pos)}" } span { "-{fmt_ms(duration.saturating_sub(pos))}" } }
     }
 }
 
 #[component]
 pub fn FullPlayer() -> Element {
     let app = use_app();
-    let mut dragging = use_signal(|| None::<f64>);
     let st = app.status.read().clone();
     let Some(t) = st.track.clone() else {
         return rsx! { div { class: "player" } };
     };
     let offline = !(app.online)();
-    let pos = dragging()
-        .map(|f| (f * st.duration_ms as f64) as u64)
-        .unwrap_or(st.position_ms);
-    let p = if st.duration_ms > 0 {
-        pos as f64 / st.duration_ms as f64
-    } else {
-        0.0
-    };
     let fav = app.favs.read().contains(&t.id);
     let paused = st.state != PlayState::Playing;
     let wash_img = art_url(t.artwork.as_deref(), offline);
@@ -113,8 +142,14 @@ pub fn FullPlayer() -> Element {
     let t_radio = t.clone();
     let duration = st.duration_ms;
     let live = t.is_live();
+    let viz = app.settings.read().visualizer;
+    let pclass = format!(
+        "player{}{}",
+        if paused { " paused" } else { "" },
+        if viz { "" } else { " no-viz" }
+    );
     rsx! {
-        div { class: if paused { "player paused" } else { "player" }, aria_hidden: "{!(app.player_open)()}",
+        div { class: "{pclass}", aria_hidden: "{!(app.player_open)()}",
             if let Some(u) = wash_img {
                 div { class: "wash img", style: "background-image:url('{u}')" }
             } else {
@@ -126,6 +161,7 @@ pub fn FullPlayer() -> Element {
                 button { class: "icon-btn press", aria_label: "More", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Track(t_menu.clone()))); }, Ico { icon: Icon::More } }
             }
             Art { artwork: t.artwork.clone(), hues: t.art_hues, class: "big-art".to_string() }
+            canvas { id: "tm-viz", aria_hidden: "true" }
             div { class: "ptitle",
                 div { h4 { "{t.title}" } p { "{t.artist}" } }
                 button { class: if fav { "icon-btn press heart on" } else { "icon-btn press heart" }, aria_label: "Favourite",
@@ -140,19 +176,7 @@ pub fn FullPlayer() -> Element {
             if live {
                 div { class: "live-badge", i {} "LIVE" }
             } else {
-            div { class: "scrub", style: "--p:{p}",
-                div { class: "track", i {} }
-                div { class: "knob" }
-                input { r#type: "range", min: "0", max: "1000", value: "{(p * 1000.0) as u32}", aria_label: "Seek",
-                    oninput: move |e| dragging.set(Some(e.value().parse::<f64>().unwrap_or(0.0) / 1000.0)),
-                    onchange: move |e| {
-                        let f = e.value().parse::<f64>().unwrap_or(0.0) / 1000.0;
-                        send(Command::Seek((f * duration as f64) as u64));
-                        dragging.set(None);
-                    },
-                }
-            }
-            div { class: "times", span { "{fmt_ms(pos)}" } span { "-{fmt_ms(duration.saturating_sub(pos))}" } }
+            Scrub { duration }
             }
             div { class: "ctrls",
                 button { class: if st.shuffle { "icon-btn press small on" } else { "icon-btn press small" }, aria_label: "Shuffle",
@@ -193,12 +217,8 @@ pub fn CarMode() -> Element {
     let Some(t) = st.track.clone() else {
         return rsx! {};
     };
-    let p = if st.duration_ms > 0 {
-        st.position_ms as f64 / st.duration_ms as f64
-    } else {
-        0.0
-    };
     let playing = st.state == PlayState::Playing;
+    let duration = st.duration_ms;
     rsx! {
         div { class: "car", role: "dialog", aria_label: "Car mode",
             button { class: "icon-btn press car-x", aria_label: "Close car mode", onclick: move |_| { let mut c = app.car; c.set(false); }, Ico { icon: Icon::Down } }
@@ -207,7 +227,7 @@ pub fn CarMode() -> Element {
                 b { "{t.title}" }
                 small { if t.is_live() { "Live radio" } else { "{t.artist}" } }
             }
-            div { class: "car-bar", i { style: "--p:{p}" } }
+            CarBar { duration }
             div { class: "car-ctl",
                 button { class: "press", aria_label: "Previous", onclick: move |_| send(Command::Previous), Ico { icon: Icon::Prev } }
                 button { class: if playing { "press big on" } else { "press big" }, aria_label: "Play or pause", onclick: move |_| send(Command::Toggle),
@@ -216,4 +236,15 @@ pub fn CarMode() -> Element {
             }
         }
     }
+}
+
+#[component]
+fn CarBar(duration: u64) -> Element {
+    let app = use_app();
+    let p = if duration > 0 {
+        ((app.position)() as f64 / duration as f64).min(1.0)
+    } else {
+        0.0
+    };
+    rsx! { div { class: "car-bar", i { style: "--p:{p}" } } }
 }

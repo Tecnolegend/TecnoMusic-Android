@@ -98,8 +98,28 @@ class MainActivity : WryActivity() {
         TecnoBridge.setForeground(true)
     }
 
+    /** Runs the screen at its highest refresh rate (90/120 Hz) at the current resolution. */
+    private fun useHighestRefreshRate() {
+        try {
+            val d = display ?: return
+            val cur = d.mode
+            val best = d.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != best.modeId) {
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+            // Keep the system default.
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        useHighestRefreshRate()
         pushInsets()
         // Returning from the overlay-permission screen.
         val granted = Settings.canDrawOverlays(this)

@@ -5,6 +5,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -179,12 +183,45 @@ object TecnoBridge {
                     overlayWanted = false
                     IslandOverlay.refresh(app)
                 }
+                "shake_on" -> setShake(true)
+                "shake_off" -> setShake(false)
                 "haptic" -> act?.window?.decorView?.performHapticFeedback(
                     HapticFeedbackConstants.CONTEXT_CLICK,
                 )
                 "background" -> act?.moveTaskToBack(true)
             }
         }
+    }
+
+    private var shakeListener: SensorEventListener? = null
+
+    /** Shake the phone twice to skip to the next song. */
+    private fun setShake(on: Boolean) {
+        val sm = app.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        shakeListener?.let { sm.unregisterListener(it) }
+        shakeListener = null
+        if (!on) return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        val l = object : SensorEventListener {
+            private var first = 0L
+            private var last = 0L
+            override fun onSensorChanged(e: SensorEvent) {
+                val g = Math.sqrt((e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]).toDouble()) / 9.81
+                if (g < 2.6) return
+                val now = System.currentTimeMillis()
+                if (now - last < 1500) return
+                if (now - first in 120..700) {
+                    last = now
+                    first = 0
+                    command("next")
+                } else {
+                    first = now
+                }
+            }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+        }
+        sm.registerListener(l, accel, SensorManager.SENSOR_DELAY_GAME)
+        shakeListener = l
     }
 
     fun command(cmd: String) {

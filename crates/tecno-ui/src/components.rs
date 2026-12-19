@@ -63,11 +63,13 @@ pub fn TrackRow(
     let playing = app.current_id().as_deref() == Some(track.id.as_str());
     let downloaded =
         track.source == Source::Downloaded || app.downloaded.read().contains(&track.id);
-    let paused = app.status.read().state != tecno_core::PlayState::Playing;
+    let paused = !(app.playing)();
     let t2 = track.clone();
+    remember_swipe(&track);
     rsx! {
         div {
             class: if playing { "row playing" } else { "row" },
+            "data-tid": "{track.id}",
             style: style.unwrap_or_default(),
             role: "button",
             onclick: move |_| app.play(&list.read(), index),
@@ -98,6 +100,25 @@ pub fn TrackRow(
     }
 }
 
+/// Tracks currently on screen, so a swipe-to-queue message (which carries
+/// only an id) can find the full track, including streamed ones.
+static SWIPE: std::sync::Mutex<Option<std::collections::HashMap<String, Track>>> =
+    std::sync::Mutex::new(None);
+
+fn remember_swipe(t: &Track) {
+    if let Ok(mut g) = SWIPE.lock() {
+        let m = g.get_or_insert_with(Default::default);
+        if m.len() > 600 {
+            m.clear();
+        }
+        m.insert(t.id.clone(), t.clone());
+    }
+}
+
+pub fn swipe_track(id: &str) -> Option<Track> {
+    SWIPE.lock().ok()?.as_ref()?.get(id).cloned()
+}
+
 /// Plain list for short collections.
 #[component]
 pub fn TrackList(tracks: ReadSignal<Vec<Track>>) -> Element {
@@ -121,6 +142,13 @@ pub fn VirtualTrackList(
     scroll: ReadSignal<f64>,
     offset: f64,
 ) -> Element {
+    // Scroll positions are only sent from the page while a virtual list is on screen.
+    use_hook(|| {
+        document::eval("window.__tmVirt = true");
+    });
+    use_drop(|| {
+        document::eval("window.__tmVirt = false");
+    });
     let len = tracks.read().len();
     if len < 120 {
         return rsx! { TrackList { tracks } };

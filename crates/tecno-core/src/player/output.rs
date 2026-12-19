@@ -23,6 +23,8 @@ pub struct Shared {
     /// Number of rings adopted by the callback.
     pub ring_gen: AtomicU64,
     pub underruns: AtomicU64,
+    /// Spectrum for the visualiser.
+    pub spectrum: super::spectrum::Spectrum,
 }
 
 impl Shared {
@@ -33,6 +35,7 @@ impl Shared {
             consumed: AtomicU64::new(0),
             ring_gen: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            spectrum: Default::default(),
         })
     }
 }

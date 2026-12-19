@@ -41,7 +41,24 @@ fn QueueSheet() -> Element {
     rsx! {
         div { class: "sheet glass tall",
             div { class: "grab" }
-            h5 { span { "Up next" } small { style: "color:var(--text-3);font-size:13px;font-weight:600", "{queue.len()} songs" } }
+            h5 {
+                span { "Up next" }
+                small { style: "color:var(--text-3);font-size:13px;font-weight:600", "{queue.len()} songs" }
+                if queue.len() > 1 {
+                    button { class: "btn ghost press", style: "height:32px;padding:0 14px;font-size:13px", onclick: {
+                        let q = queue.clone();
+                        move |_| {
+                            let n = core().lib.playlists().len() + 1;
+                            let id = core().lib.create_playlist(&format!("Saved queue {n}"));
+                            for t in &q {
+                                core().lib.add_to_playlist(id, t);
+                            }
+                            app.refresh_library();
+                            app.toast(format!("Saved {} songs as a playlist", q.len()));
+                        }
+                    }, "Save" }
+                }
+            }
             div { class: "body rows",
                 for (i, t) in queue.into_iter().enumerate() {
                     div {
@@ -84,9 +101,11 @@ fn LyricsSheet() -> Element {
             }
         }
     }));
-    let pos = app.status.read().position_ms;
     let lines = lines.read().clone().unwrap_or_default();
-    let now = tecno_core::lyrics::current(&lines, pos);
+    let now = {
+        let ls = lines.clone();
+        use_memo(move || tecno_core::lyrics::current(&ls, (app.position)()))
+    }();
     let synced = lines.first().map(|l| l.at_ms.is_some()).unwrap_or(false);
     use_effect(use_reactive!(|now| {
         if let Some(i) = now {

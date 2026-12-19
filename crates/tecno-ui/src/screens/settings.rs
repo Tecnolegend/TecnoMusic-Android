@@ -103,7 +103,18 @@ pub fn Settings() -> Element {
                         app.update_settings(|x| x.reduce_effects = on);
                     } }
                 }
+                div { class: "set",
+                    div { b { "Visualizer" } small { "Bars that move with the music in the player" } }
+                    Switch { on: s.visualizer, label: "Visualizer", onchange: move |on| app.update_settings(|x| x.visualizer = on) }
+                }
                 if android {
+                    div { class: "set",
+                        div { b { "Shake to skip" } small { "Shake the phone twice for the next song" } }
+                        Switch { on: s.shake_skip, label: "Shake to skip", onchange: move |on: bool| {
+                            app.update_settings(|x| x.shake_skip = on);
+                            platform().set_shake(on);
+                        } }
+                    }
                     div { class: "set",
                         div { b { "Floating player" } small { "A pill over other apps" } }
                         Switch { on: s.island_overlay, label: "Floating player", onchange: move |on: bool| {

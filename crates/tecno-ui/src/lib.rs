@@ -12,7 +12,6 @@ pub mod virtual_list;
 use std::time::Duration;
 
 use dioxus::prelude::*;
-use tecno_core::PlayState;
 
 use icons::{Ico, Icon};
 use screens::detail::{BrowseView, Detail, view_title};
@@ -76,47 +75,186 @@ while (true) {
 }
 "#;
 
-/// Swipe up on the mini player opens the player; dragging the player down
-/// closes it, following the finger.
+/// Touch gestures that follow the finger: the player drags down to close,
+/// the cover flicks sideways to skip, sheets drag down to dismiss from their
+/// top edge, and a row swipes right to join the queue. Everything moves via
+/// transform only, so it stays on the compositor.
 const GESTURE_JS: &str = r#"
-let g = null;
-const free = (e) => e.target.closest('input[type=range], .sheet, .dialog, .car');
+let g = null, tick = 0;
+const SPRING = 'transform 320ms cubic-bezier(.22,1.12,.36,1)';
+const OUT = 'transform 240ms cubic-bezier(.32,.72,0,1)';
+const buzz = () => { const n = performance.now(); if (n - tick > 60) { tick = n; dioxus.send('haptic'); } };
+const free = (e) => e.target.closest('input[type=range], .dialog, .car, .scrub');
 addEventListener('touchstart', (e) => {
-  if (free(e)) { g = null; return; }
-  const p = e.target.closest('.player'), m = e.target.closest('.mini');
-  if (!p && !m) { g = null; return; }
-  const t = e.touches[0];
-  g = { x: t.clientX, y: t.clientY, at: performance.now(), el: p, kind: p ? 'player' : 'mini', mode: null };
+  g = null;
+  if (free(e)) return;
+  const t = e.touches[0], base = { x: t.clientX, y: t.clientY, at: performance.now(), mode: null };
+  const sh = e.target.closest('.sheet');
+  if (sh) {
+    const r = sh.getBoundingClientRect();
+    if (t.clientY - r.top < 72) g = { ...base, kind: 'sheet', el: sh, scrim: document.querySelector('.scrim') };
+    return;
+  }
+  const p = e.target.closest('.player');
+  if (p) { g = { ...base, kind: 'player', el: p, art: e.target.closest('.big-art') }; return; }
+  const m = e.target.closest('.mini');
+  if (m) { g = { ...base, kind: 'mini' }; return; }
+  const row = e.target.closest('.row[data-tid]');
+  if (row) g = { ...base, kind: 'row', el: row, armed: false };
 }, { passive: true });
 addEventListener('touchmove', (e) => {
   if (!g) return;
   const t = e.touches[0], dy = t.clientY - g.y, dx = t.clientX - g.x;
+  const ax = Math.abs(dx), ay = Math.abs(dy);
   if (g.kind === 'player') {
-    if (g.mode === null && (Math.abs(dy) > 8 || Math.abs(dx) > 8)) g.mode = (dy > 0 && Math.abs(dy) > Math.abs(dx)) ? 'drag' : 'no';
-    if (g.mode === 'drag') { g.el.style.transition = 'none'; g.el.style.transform = `translate3d(0,${Math.max(0, dy)}px,0)`; }
+    if (g.mode === null && (ax > 8 || ay > 8)) {
+      g.mode = (g.art && ax > ay) ? 'art' : (dy > 0 && ay > ax) ? 'drag' : 'no';
+      if (g.mode === 'drag') g.el.classList.add('dragging');
+      if (g.mode === 'art') g.art.classList.add('dragging');
+    }
+    if (g.mode === 'drag') g.el.style.transform = `translate3d(0,${Math.max(0, dy)}px,0)`;
+    if (g.mode === 'art') g.art.style.transform = `translate3d(${dx}px,0,0) rotate(${dx / 28}deg) scale(${1 - Math.min(ax, 300) / 1500})`;
+  } else if (g.kind === 'sheet') {
+    if (g.mode === null && (ax > 8 || ay > 8)) {
+      g.mode = (dy > 0 && ay > ax) ? 'drag' : 'no';
+      if (g.mode === 'drag') g.el.classList.add('dragging');
+    }
+    if (g.mode === 'drag') {
+      const y = Math.max(0, dy);
+      g.el.style.transform = `translate3d(0,${y}px,0)`;
+      if (g.scrim) g.scrim.style.opacity = String(Math.max(0, 1 - y / 360));
+    }
+  } else if (g.kind === 'row') {
+    if (g.mode === null && (ax > 10 || ay > 10)) g.mode = (dx > 0 && ax > ay * 1.6) ? 'swipe' : 'no';
+    if (g.mode === 'swipe') {
+      g.el.classList.add('swiping');
+      const x = dx < 90 ? dx : 90 + (dx - 90) * 0.15;
+      g.el.style.setProperty('--sx', Math.max(0, x * 0.6) + 'px');
+      const armed = dx > 72;
+      if (armed !== g.armed) { g.armed = armed; g.el.classList.toggle('swiped', armed); if (armed) buzz(); }
+    }
   }
 }, { passive: true });
 addEventListener('touchend', (e) => {
   if (!g) return;
   const t = e.changedTouches[0], dy = t.clientY - g.y, dx = t.clientX - g.x;
-  const v = dy / Math.max(1, performance.now() - g.at);
+  const dt = Math.max(1, performance.now() - g.at), vy = dy / dt, vx = dx / dt;
+  const done = (el, cls) => setTimeout(() => { el.style.transition = ''; el.style.transform = ''; el.classList.remove(cls || 'dragging'); }, 340);
   if (g.kind === 'player' && g.mode === 'drag') {
-    const el = g.el;
-    if (dy > 130 || v > 0.7) {
-      el.style.transition = 'transform 240ms cubic-bezier(.32,.72,0,1)';
-      el.style.transform = 'translate3d(0,100%,0)';
-      dioxus.send('close');
-      setTimeout(() => { el.style.transition = ''; el.style.transform = ''; }, 320);
+    const el = g.el; el.classList.remove('dragging'); el.style.transition = (dy > 130 || vy > 0.7) ? OUT : SPRING;
+    if (dy > 130 || vy > 0.7) { el.style.transform = 'translate3d(0,100%,0)'; dioxus.send('close'); }
+    else el.style.transform = 'translate3d(0,0,0)';
+    setTimeout(() => { el.style.transition = ''; el.style.transform = ''; }, 360);
+  } else if (g.kind === 'player' && g.mode === 'art') {
+    const el = g.art; el.classList.remove('dragging');
+    if (Math.abs(dx) > 90 || Math.abs(vx) > 0.5) {
+      const dir = dx < 0 ? -1 : 1;
+      el.style.transition = 'transform 200ms cubic-bezier(.4,0,1,1), opacity 200ms linear';
+      el.style.transform = `translate3d(${dir * 120}%,0,0) rotate(${dir * 14}deg)`; el.style.opacity = '0';
+      dioxus.send(dir < 0 ? 'next' : 'prev'); buzz();
+      setTimeout(() => {
+        el.style.transition = 'none'; el.style.transform = `translate3d(${-dir * 60}%,0,0) scale(.92)`;
+        void el.offsetWidth;
+        el.style.transition = 'transform 360ms cubic-bezier(.22,1.12,.36,1), opacity 240ms linear';
+        el.style.transform = ''; el.style.opacity = '';
+        setTimeout(() => { el.style.transition = ''; }, 400);
+      }, 190);
     } else {
-      el.style.transition = 'transform 280ms cubic-bezier(.32,.72,0,1)';
-      el.style.transform = 'translate3d(0,0,0)';
-      setTimeout(() => { el.style.transition = ''; el.style.transform = ''; }, 300);
+      el.style.transition = SPRING; el.style.transform = '';
+      done(el);
     }
+  } else if (g.kind === 'sheet' && g.mode === 'drag') {
+    const el = g.el; el.classList.remove('dragging');
+    if (dy > 110 || vy > 0.6) {
+      el.style.transition = OUT; el.style.transform = 'translate3d(0,100%,0)';
+      if (g.scrim) { g.scrim.style.transition = 'opacity 200ms linear'; g.scrim.style.opacity = '0'; }
+      setTimeout(() => dioxus.send('sheet-close'), 200);
+    } else {
+      el.style.transition = SPRING; el.style.transform = '';
+      if (g.scrim) g.scrim.style.opacity = '';
+      done(el);
+    }
+  } else if (g.kind === 'row' && g.mode === 'swipe') {
+    const el = g.el;
+    if (g.armed) dioxus.send('q:' + el.dataset.tid);
+    el.classList.remove('swiping');
+    el.style.setProperty('--sx', '0px');
+    setTimeout(() => el.classList.remove('swiped'), 260);
   } else if (g.kind === 'mini' && dy < -28 && Math.abs(dy) > Math.abs(dx)) {
     dioxus.send('open');
   }
   g = null;
 }, { passive: true });
+addEventListener('touchcancel', () => { g = null; }, { passive: true });
+await new Promise(() => {});
+"#;
+
+/// Scrolling stays inside the page: the header firms up via a class on <body>
+/// (no Rust round trip), and a position is sent to Rust only while a
+/// virtualised list is on screen, at most once per 30 px.
+const SCROLL_JS: &str = r#"
+let ticking = false, last = -999;
+addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (!el || !el.classList || !el.classList.contains('screen') || ticking) return;
+  ticking = true;
+  requestAnimationFrame(() => {
+    ticking = false;
+    const top = el.scrollTop;
+    document.body.classList.toggle('scrolled', top > 8);
+    if (window.__tmVirt && Math.abs(top - last) >= 30) { last = top; dioxus.send(top); }
+  });
+}, { capture: true, passive: true });
+window.__tmScrollReset = () => { last = -999; document.body.classList.remove('scrolled'); };
+await new Promise(() => {});
+"#;
+
+/// Audio-reactive bars under the cover. Rust sends 16 band levels about 30
+/// times a second while the player is open; the page smooths them (fast
+/// attack, slow release) and draws on a canvas at the display's refresh rate.
+const VIZ_JS: &str = r#"
+const N = 16;
+let cur = new Float32Array(N), tgt = new Float32Array(N), seen = 0, hue = 356, frame = 0, bass = 0;
+(async () => {
+  while (true) {
+    const m = await dioxus.recv();
+    for (let i = 0; i < N; i++) tgt[i] = (m[i] || 0) / 255;
+    seen = performance.now();
+  }
+})();
+const draw = () => {
+  requestAnimationFrame(draw);
+  const c = document.getElementById('tm-viz');
+  if (!c || !c.offsetParent) return;
+  if (performance.now() - seen > 250) tgt.fill(0);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  if ((frame++ & 31) === 0) hue = parseFloat(getComputedStyle(c).getPropertyValue('--a')) || 356;
+  let low = 0;
+  for (let i = 0; i < N; i++) {
+    cur[i] += (tgt[i] - cur[i]) * (tgt[i] > cur[i] ? 0.55 : 0.14);
+    if (i < 3) low += cur[i] / 3;
+  }
+  bass += (low - bass) * 0.35;
+  const p = c.closest('.player');
+  if (p) p.style.setProperty('--bass', bass.toFixed(3));
+  const x = c.getContext('2d');
+  x.clearRect(0, 0, w, h);
+  const gap = w / N, bw = gap * 0.56;
+  const g = x.createLinearGradient(0, h, 0, 0);
+  g.addColorStop(0, `hsla(${hue},90%,45%,.9)`);
+  g.addColorStop(1, `hsla(${hue + 14},100%,68%,.95)`);
+  x.fillStyle = g;
+  for (let i = 0; i < N; i++) {
+    const bh = Math.max(dpr * 3, cur[i] * h);
+    const bx = i * gap + (gap - bw) / 2;
+    x.beginPath();
+    x.roundRect(bx, h - bh, bw, bh, bw / 2);
+    x.fill();
+  }
+};
+requestAnimationFrame(draw);
 await new Promise(() => {});
 "#;
 
@@ -184,8 +322,22 @@ pub fn App() -> Element {
                 last_lib = lv;
                 app.refresh_library();
             }
+            // The clock goes to its own signal; `status` changes only when
+            // something other than the position does.
+            let mut position = app.position;
+            if position.peek().abs_diff(st.position_ms) >= 200 || st.position_ms == 0 {
+                position.set(st.position_ms);
+            }
             let mut status = app.status;
-            if *status.peek() != st {
+            let changed = {
+                let cur = status.peek();
+                let mut a = st.clone();
+                let mut b = cur.clone();
+                a.position_ms = 0;
+                b.position_ms = 0;
+                a != b
+            };
+            if changed {
                 status.set(st);
             }
             let mut online = app.online;
@@ -251,9 +403,24 @@ pub fn App() -> Element {
         }
     });
 
+    // Re-arm shake-to-skip after a restart.
+    use_hook(move || {
+        if app.settings.peek().shake_skip {
+            platform().set_shake(true);
+        }
+    });
+
     // Hide the start-up splash once styles are in.
     use_hook(|| {
         document::eval(SPLASH_OFF_JS);
+    });
+
+    // Scroll position for virtual lists.
+    use_future(move || async move {
+        let mut eval = document::eval(SCROLL_JS);
+        while let Ok(top) = eval.recv::<f64>().await {
+            scroll_sig.set(top);
+        }
     });
 
     // Player gestures.
@@ -264,7 +431,44 @@ pub fn App() -> Element {
             match msg.as_str() {
                 "open" => open.set(true),
                 "close" => open.set(false),
-                _ => {}
+                "next" => core().player.send(tecno_core::Command::Next),
+                "prev" => core().player.send(tecno_core::Command::Previous),
+                "haptic" => platform().haptic(),
+                "sheet-close" => {
+                    let mut sheet = app.sheet;
+                    sheet.set(None);
+                }
+                m => {
+                    if let Some(id) = m.strip_prefix("q:")
+                        && let Some(t) = components::swipe_track(id)
+                    {
+                        core().player.send(tecno_core::Command::Enqueue(
+                            core().playable(&t).unwrap_or(t),
+                        ));
+                        app.toast("Added to queue");
+                    }
+                }
+            }
+        }
+    });
+
+    // Visualiser feed: the engine analyses audio only while the bars are visible.
+    use_future(move || async move {
+        let eval = document::eval(VIZ_JS);
+        let mut on = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(33)).await;
+            let want =
+                *app.player_open.peek() && *app.playing.peek() && app.settings.peek().visualizer;
+            if want != on {
+                on = want;
+                core().player.set_visualizer(on);
+            }
+            if on {
+                let bands = core().player.spectrum().to_vec();
+                if eval.send(bands).is_err() {
+                    break;
+                }
             }
         }
     });
@@ -294,14 +498,11 @@ pub fn App() -> Element {
     let top = stack.last().cloned();
     let on_tab = top.is_none();
     let player_open = (app.player_open)();
-    let (has_track, paused) = {
-        let st = app.status.read();
-        (st.track.is_some(), st.state != PlayState::Playing)
-    };
+    let has_track = (app.has_track)();
+    let paused = !(app.playing)();
     let hues = theme_hues(tint());
-    let scrolled = scroll_sig() > 8.0;
     let class = format!(
-        "app{}{}{}{}",
+        "app{}{}{}",
         if settings.reduce_effects || (app.auto_reduce)() {
             " reduce-effects"
         } else {
@@ -309,7 +510,6 @@ pub fn App() -> Element {
         },
         if player_open { " player-open" } else { "" },
         if paused { " is-paused" } else { "" },
-        if scrolled { " scrolled" } else { "" },
     );
     let screen_key = match &top {
         Some(v) => format!("v{}-{}", stack.len(), view_title(v)),
@@ -318,6 +518,7 @@ pub fn App() -> Element {
     use_effect(use_reactive!(|screen_key| {
         let _ = screen_key;
         scroll_sig.set(0.0);
+        document::eval("window.__tmScrollReset && window.__tmScrollReset()");
         // The screen element can be reused between views: start each at the top.
         document::eval("document.querySelector('.screen')?.scrollTo(0, 0)");
     }));
@@ -341,7 +542,7 @@ pub fn App() -> Element {
                 }
             }
 
-            div { key: "{screen_key}", class: if on_tab { "screen" } else { "screen push" }, onscroll: move |e| scroll_sig.set(e.data().scroll_top()),
+            div { key: "{screen_key}", class: if on_tab { "screen" } else { "screen push" },
                 match top {
                     Some(View::Settings) => rsx! { Settings {} },
                     Some(View::Downloads) => rsx! { Downloads {} },

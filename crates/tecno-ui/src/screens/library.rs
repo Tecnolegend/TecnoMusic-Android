@@ -15,6 +15,7 @@ enum Seg {
     Playlists,
     Downloaded,
     Device,
+    Folders,
 }
 
 /// Starts a library scan in the background and reports the result.
@@ -72,6 +73,24 @@ pub fn Library() -> Element {
         let _ = app.lib_version.read();
         core().lib.playlists()
     });
+    // Local songs grouped by the folder they live in, biggest first.
+    let folders = use_memo(move || {
+        let _ = app.lib_version.read();
+        if seg() != Seg::Folders {
+            return Vec::new();
+        }
+        let mut map: std::collections::BTreeMap<String, Vec<Track>> = Default::default();
+        for t in core().lib.tracks(Some(Source::Local), Sort::Title) {
+            let dir = std::path::Path::new(&t.location)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            map.entry(dir).or_default().push(t);
+        }
+        let mut v: Vec<_> = map.into_iter().collect();
+        v.sort_by_key(|(_, t)| std::cmp::Reverse(t.len()));
+        v
+    });
     let fav_count = app.favs.read().len();
     let dl_count = app.downloaded.read().len();
     let s = seg();
@@ -100,7 +119,7 @@ pub fn Library() -> Element {
             if s != Seg::Songs {
                 button { class: "chip press x", aria_label: "Clear filter", onclick: move |_| seg.set(Seg::Songs), Ico { icon: Icon::Close } }
             }
-            for (label, v) in [("Playlists", Seg::Playlists), ("Albums", Seg::Albums), ("Artists", Seg::Artists), ("Downloaded", Seg::Downloaded), ("On this device", Seg::Device)] {
+            for (label, v) in [("Playlists", Seg::Playlists), ("Albums", Seg::Albums), ("Artists", Seg::Artists), ("Downloaded", Seg::Downloaded), ("On this device", Seg::Device), ("Folders", Seg::Folders)] {
                 if s == Seg::Songs || s == v {
                     button { key: "{label}", class: if s == v { "chip on press" } else { "chip press" }, onclick: move |_| seg.set(if s == v { Seg::Songs } else { v }), "{label}" }
                 }
@@ -188,6 +207,27 @@ pub fn Library() -> Element {
                         div { class: "meta", b { "New playlist" } }
                     }
                 }
+            },
+            Seg::Folders => rsx! {
+                div { class: "rows",
+                    for (dir, tracks) in folders.read().iter().cloned() {
+                        {
+                            let name = std::path::Path::new(&dir)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| dir.clone());
+                            let n = tracks.len();
+                            let title = name.clone();
+                            rsx! {
+                                button { key: "{dir}", class: "row", onclick: move |_| app.push(View::Online(title.clone(), tracks.clone())),
+                                    div { class: "art folder-art", Ico { icon: Icon::Folder } }
+                                    div { class: "meta", b { "{name}" } small { span { "{n} songs · {dir}" } } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if folders.read().is_empty() { Empty { icon: Icon::Folder, title: "No folders".to_string(), body: "Songs on this device are grouped by folder here.".to_string() } }
             },
             _ => rsx! {},
         }

@@ -14,6 +14,7 @@
 pub mod dsp;
 pub mod output;
 pub mod source;
+pub mod spectrum;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -138,6 +139,21 @@ impl Player {
 
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
+    }
+
+    /// Turns the visualiser's analysis on or off (it costs a little CPU).
+    pub fn set_visualizer(&self, on: bool) {
+        self.shared.spectrum.set_enabled(on);
+    }
+
+    /// 16 band levels (0..=255) for the sound being heard right now.
+    pub fn spectrum(&self) -> [u8; spectrum::BANDS] {
+        if !self.shared.spectrum.enabled() || self.shared.paused.load(Ordering::Relaxed) {
+            return [0; spectrum::BANDS];
+        }
+        self.shared
+            .spectrum
+            .at(self.shared.consumed.load(Ordering::Acquire))
     }
 
     pub fn status(&self) -> Status {
@@ -478,6 +494,7 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        self.shared.spectrum.clear();
         self.cur = None;
         self.next = None;
         self.xf_pos = None;
@@ -527,6 +544,7 @@ impl Engine {
 
     /// Flushes and starts the queue's current track at `position_ms`.
     fn load_current(&mut self, position_ms: u64, play: bool) {
+        self.shared.spectrum.clear();
         self.ring = self.out.new_ring();
         self.gen_sent += 1;
         self.written = 0;
@@ -726,6 +744,10 @@ impl Engine {
     }
 
     fn push_buf(&mut self) {
+        if self.shared.spectrum.enabled() {
+            let bands = spectrum::analyze(&self.buf, self.out.channels, self.out.rate);
+            self.shared.spectrum.push(self.written, bands);
+        }
         self.eq.process(&mut self.buf);
         self.bass.process(&mut self.buf);
         self.reverb.process(&mut self.buf);

@@ -23,6 +23,8 @@ pub trait Platform: Send + Sync {
     fn set_overlay_enabled(&self, _on: bool) {}
     /// Light haptic tick.
     fn haptic(&self) {}
+    /// Shake-to-skip on or off (Android accelerometer).
+    fn set_shake(&self, _on: bool) {}
     /// "android" or "windows".
     fn name(&self) -> &'static str {
         "desktop"
@@ -115,7 +117,16 @@ pub struct AppState {
     pub car: Signal<bool>,
     pub sheet: Signal<Option<Sheet>>,
     pub dialog: Signal<Option<Dialog>>,
+    /// Everything about playback except the position (see `position`); only
+    /// replaced when something other than the clock changes.
     pub status: Signal<Status>,
+    /// Playback position in ms. Kept apart so the clock ticking does not
+    /// re-render the whole app: only the few widgets that show it read this.
+    pub position: Signal<u64>,
+    /// Id of the current song; changes only when the song does.
+    pub cur_id: Memo<Option<String>>,
+    pub playing: Memo<bool>,
+    pub has_track: Memo<bool>,
     /// Seconds left on the sleep timer (`Some(0)`: end of song).
     pub sleep_left: Signal<Option<u64>>,
     /// Connectivity, as reported by the platform (no manual switch).
@@ -136,6 +147,10 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let core = core();
+        let status = Signal::new(core.player.status());
+        let cur_id = Memo::new(move || status.read().track.as_ref().map(|t| t.id.clone()));
+        let playing = Memo::new(move || status.read().state == tecno_core::PlayState::Playing);
+        let has_track = Memo::new(move || status.read().track.is_some());
         AppState {
             tab: Signal::new(Tab::Home),
             stack: Signal::new(Vec::new()),
@@ -143,7 +158,11 @@ impl AppState {
             car: Signal::new(false),
             sheet: Signal::new(None),
             dialog: Signal::new(None),
-            status: Signal::new(core.player.status()),
+            status,
+            position: Signal::new(0),
+            cur_id,
+            playing,
+            has_track,
             online: Signal::new(!core.is_offline()),
             sleep_left: Signal::new(None),
             queue: Signal::new(core.player.queue()),
@@ -240,7 +259,7 @@ impl AppState {
     }
 
     pub fn current_id(&self) -> Option<String> {
-        self.status.read().track.as_ref().map(|t| t.id.clone())
+        (self.cur_id)()
     }
 }
 

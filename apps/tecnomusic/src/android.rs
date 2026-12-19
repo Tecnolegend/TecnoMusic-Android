@@ -259,6 +259,9 @@ impl tecno_ui::Platform for AndroidPlatform {
     fn haptic(&self) {
         request("haptic");
     }
+    fn set_shake(&self, on: bool) {
+        request(if on { "shake_on" } else { "shake_off" });
+    }
     fn exit_to_background(&self) {
         request("background");
     }

@@ -278,7 +278,7 @@ input[type=range] { accent-color: var(--accent); width: 140px; }
 /* Top bar: clear over the page, frosted once content scrolls under it. */
 .app .topbar { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; border-color: transparent; box-shadow: none; transition: background var(--dur-med), box-shadow var(--dur-med); padding-left: 16px; }
 .app .topbar::after { display: none; }
-.app.scrolled .topbar, .app .topbar:has(.back) { background: rgba(10,10,13,.72); -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%); box-shadow: 0 1px 0 rgba(255,255,255,.06); }
+body.scrolled .topbar, .app .topbar:has(.back) { background: rgba(10,10,13,.72); -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%); box-shadow: 0 1px 0 rgba(255,255,255,.06); }
 .reduce-effects .topbar { background: rgba(10,10,13,.96) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 .offline-dot { font-size: 11px; font-weight: 700; color: var(--text-2); padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.09); }
 .foot-space { height: 8px; }
@@ -310,8 +310,9 @@ input[type=range] { accent-color: var(--accent); width: 140px; }
 /* Library */
 .seg .chip.x { width: 36px; padding: 0; justify-content: center; } .seg .chip.x .ico { width: 18px; height: 18px; }
 .row.pinned .meta b { font-weight: 600; }
-.liked-art, .dl-art, .add-art { display: grid; place-items: center; }
-.liked-art::before, .dl-art::before, .add-art::before { display: none; }
+.liked-art, .dl-art, .add-art, .folder-art { display: grid; place-items: center; }
+.liked-art::before, .dl-art::before, .add-art::before, .folder-art::before { display: none; }
+.folder-art { background: linear-gradient(135deg, #2a1012, #7a1a20) !important; color: #fff; }
 .liked-art { background: linear-gradient(135deg, #4A0E12, var(--accent) 55%, #FF8A8F) !important; }
 .dl-art { background: linear-gradient(135deg, #0F3B2C, #12B886) !important; }
 .add-art { background: rgba(255,255,255,.08) !important; }
@@ -398,7 +399,7 @@ input[type=range] { accent-color: var(--accent); width: 140px; }
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important; border: 0 !important; box-shadow: none !important;
   transition: background var(--dur-med) var(--ease-out); }
 .topbar::after { display: none !important; }
-.scrolled .topbar { background: rgba(5,5,6,.78) !important; -webkit-backdrop-filter: blur(20px) saturate(150%) !important; backdrop-filter: blur(20px) saturate(150%) !important;
+body.scrolled .topbar { background: rgba(5,5,6,.78) !important; -webkit-backdrop-filter: blur(20px) saturate(150%) !important; backdrop-filter: blur(20px) saturate(150%) !important;
   box-shadow: 0 1px 0 rgba(255,255,255,.05) !important; }
 .topbar h1.brand { display: flex; align-items: center; gap: 9px; font-size: 21px; font-weight: 800; letter-spacing: -.035em; }
 .brand img { width: 30px; height: 30px; flex: none; filter: drop-shadow(0 2px 10px rgba(242,1,31,.35)); }
@@ -525,3 +526,78 @@ button.set:active { background: rgba(255,255,255,.05); }
 /* Generated mix covers stay in the brand: crimson to black, nudged a few degrees per mix. */
 .mixcover .art { background: linear-gradient(145deg, hsl(calc(350 + var(--a) / 360 * 16) 78% 30%), hsl(350 60% 7%) 78%); }
 .mixcover::before { background: hsl(calc(350 + var(--a) / 360 * 16) 90% 55%); }
+
+/* ============================================================ v0.5 motion ==
+   Lighter paint, compositor-only animation, natural easing. */
+@property --a { syntax: "<number>"; inherits: true; initial-value: 356; }
+@property --b { syntax: "<number>"; inherits: true; initial-value: 330; }
+:root {
+  --ease-out: cubic-bezier(.16, 1, .3, 1);          /* expo-out: fast start, soft landing */
+  --ease-spring: cubic-bezier(.22, 1.12, .36, 1);   /* tiny overshoot, no wobble */
+  --ease-io: cubic-bezier(.65, 0, .35, 1);
+  --glass-blur: 18px;
+  --dur-med: 240ms;
+  --dur-slow: 380ms;
+}
+/* Hue changes glide instead of snapping. */
+.app { transition: --a 900ms var(--ease-io), --b 900ms var(--ease-io); }
+
+/* Glass: no noise layer, cheaper blur. */
+.glass::after { display: none !important; content: none !important; }
+.glass { -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%); backdrop-filter: blur(var(--glass-blur)) saturate(150%); }
+.glass-thin { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(34,34,40,.62); }
+.tile { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255,255,255,.085); }
+
+/* Ambient: plain gradients (no filter, no endless animation) cost almost nothing. */
+.ambient i { filter: none !important; animation: none !important; will-change: auto; border-radius: 0; opacity: 1 !important; transition: none; }
+.ambient i:nth-child(1) { width: 100%; height: 70%; left: 0; top: 0; background: radial-gradient(60% 80% at 25% 0%, hsl(var(--a) 85% 38% / .6), transparent 70%); }
+.ambient i:nth-child(2) { width: 100%; height: 60%; left: 0; right: auto; top: 30%; background: radial-gradient(55% 70% at 100% 40%, hsl(var(--b) 65% 26% / .5), transparent 70%); }
+.ambient i:nth-child(3) { width: 100%; height: 50%; left: 0; top: auto; bottom: 0; background: radial-gradient(60% 80% at 0% 100%, rgba(194,15,24,.32), transparent 70%); }
+.player .wash { filter: none; animation: none; }
+.player .wash.img { filter: none; background-color: #000; opacity: .55; }
+.reduce-effects .player .wash.img { filter: none; }
+
+/* Scrolling: contained, momentum, skipped paint for off-screen rows. */
+.screen { overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; scroll-behavior: auto; will-change: scroll-position; }
+.row, .shelf .card { content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.vlist .row { content-visibility: visible; }
+.row, .tile, .card, .mini, .nav button, .chip { -webkit-tap-highlight-color: transparent; }
+.row { touch-action: pan-y; }
+
+/* Sheets: drag-able (inline transforms must win over the entry animation). */
+.sheet { animation-fill-mode: backwards; will-change: transform; touch-action: pan-y; }
+.sheet.dragging, .player.dragging, .big-art.dragging { transition: none !important; animation: none !important; }
+.scrim { transition: opacity 200ms linear; }
+
+/* Press feedback: quick down, springy up. */
+.press:active, .row:active, .tile:active { transition-duration: 60ms; }
+
+/* Screen entry: short rise, never blocks input. */
+.screen { animation: tm-fade 220ms var(--ease-out) both; }
+.screen.push { animation: tm-slide 300ms var(--ease-out) both; }
+@keyframes tm-fade { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+
+/* Swipe-to-queue hint. */
+.row.swiping { transition: none !important; position: relative; z-index: 1; }
+.row.swiped { background: linear-gradient(90deg, rgba(229,23,31,.35), transparent 60%); }
+
+/* Art flick (next / previous). */
+.big-art { will-change: transform; }
+.big-art.fly { transition: transform 200ms cubic-bezier(.4,0,1,1), opacity 200ms linear !important; opacity: 0; }
+.big-art.enter { transition: none !important; opacity: 0; }
+
+/* Visualiser: bars along the bottom of the player art. */
+#tm-viz { display: block; width: 100%; max-width: 420px; height: 56px; margin: -8px auto 8px; pointer-events: none; opacity: .95; }
+.paused #tm-viz { opacity: .35; transition: opacity 300ms; }
+.no-viz #tm-viz { display: none; }
+
+/* Respect the user's reduce-motion switch. */
+.reduce-effects *, .reduce-effects *::before, .reduce-effects *::after { animation-duration: 1ms !important; animation-delay: 0s !important; transition-duration: 1ms !important; }
+
+/* Row swipe: content slides, the red wash shows behind. */
+.row > .art, .row > .meta { transform: translate3d(var(--sx, 0px), 0, 0); transition: transform 260ms var(--ease-spring); }
+.row.swiping > .art, .row.swiping > .meta { transition: none; }
+.scrim { animation-fill-mode: backwards !important; }
+/* Bass glow on the cover (--bass is written by the visualiser). */
+.player .big-art { box-shadow: 0 30px 70px rgba(0,0,0,.6), 0 0 calc(var(--bass, 0) * 80px) hsl(var(--a) 95% 52% / calc(var(--bass, 0) * .55)); }
+.no-viz .big-art { box-shadow: 0 30px 70px rgba(0,0,0,.6); }

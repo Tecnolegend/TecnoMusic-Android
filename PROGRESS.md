@@ -1,6 +1,30 @@
 # TecnoMusic (Android + shared engine): progress
 
-## Status: Android v0.4.0
+## Status: Android v0.5.0
+
+### v0.5.0: smooth, natural motion and new features
+
+Performance (the "choppy" fixes):
+- The whole UI no longer re-renders on every 150 ms status tick. Playback position lives in its own
+  signal read only by the seek bar, lyrics and car bar; track id, playing and has-track are memos.
+- Scrolling stays in the page: the header class and the virtual-list position are driven from a
+  rAF-throttled JS listener (position sent to Rust at most every 30 px, only on virtual lists).
+- Lighter paint: no glass noise layer, 18 px blur, no blur on tiles, ambient background is plain
+  gradients (no 60 px filter blur and no endless animation), `content-visibility` on rows.
+- Hue changes glide via `@property --a/--b`; easing is expo-out with a tiny spring, no wobble.
+- Android asks for the highest refresh-rate mode (90/120 Hz) at the current resolution.
+
+Natural motion:
+- Bottom sheets drag down from their top edge and dismiss with the finger (scrim fades with it).
+- Swipe the cover left/right to skip: it follows the finger, flies out, the next one slides in.
+- Swipe a song row right to add it to the queue (haptic tick at the threshold).
+
+Features:
+- Audio-reactive visualizer under the cover (16-band FFT in the engine, canvas bars, bass glow on
+  the cover). Toggle in Settings; analysis only runs while the player is open and playing.
+- Shake to skip (Android, optional): shake twice for the next song.
+- Library "Folders" view groups on-device songs by folder.
+- "Save" the current queue as a playlist.
 
 ### v0.4.0: fixes from the phone, red and black, whole-phone scan
 

@@ -55,6 +55,10 @@ pub struct Settings {
     pub island_overlay: bool,
     /// Show short clips and sound effects in the library.
     pub show_clips: bool,
+    /// Audio-reactive visualiser in the player.
+    pub visualizer: bool,
+    /// Shake the phone twice to skip (Android).
+    pub shake_skip: bool,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -73,6 +77,8 @@ impl Default for Settings {
             accent: "#E5171F".into(),
             island_overlay: false,
             show_clips: false,
+            visualizer: true,
+            shake_skip: false,
             volume: 1.0,
             shuffle: false,
             repeat: Repeat::Off,
