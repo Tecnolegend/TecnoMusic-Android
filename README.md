@@ -73,6 +73,7 @@ The original design preview is in `docs/design/` (`cargo xtask design`).
 
 ## Legal
 
-Proprietary, all rights reserved (see [LICENSE](LICENSE)). Third-party components and their
+Open source under the [MIT licence](LICENSE). The TecnoMusic name and logo (`branding/`) are not
+included in it, so forks should use their own. Third-party components and their
 licences: [THIRD_PARTY.md](THIRD_PARTY.md). TecnoMusic only uses providers whose terms allow
 streaming and downloading; it does not scrape or rip any DRM- or ToS-protected service.

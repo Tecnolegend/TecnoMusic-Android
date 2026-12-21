@@ -7,7 +7,7 @@ default-members = ["crates/tecno-core", "crates/tecno-cli", "xtask"]
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
-license = "LicenseRef-Proprietary"
+license = "MIT"
 publish = false
 repository = "https://github.com/Tecnolegend/tecnomusic-android"
 
