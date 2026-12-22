@@ -1,147 +1,93 @@
-/* TecnoMusic "Crimson Glass" design tokens. Single source of truth for colour,
-   glass, radius, type and motion. Shared by the Dioxus UI (crates/tecno-ui) and
-   the HTML design preview (docs/design/preview). Keep branding colours in sync
-   with xtask/src/brand.rs. */
+/* TecnoMusic design tokens and base controls. Red on true black: black costs
+   an OLED screen nothing, and red is spent only on what is playing or can be
+   pressed. Keep the brand colours in sync with xtask/src/brand.rs. */
 
-@font-face { font-family: "Inter"; font-weight: 400; font-display: block; src: url("Inter-Regular.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 500; font-display: block; src: url("Inter-Medium.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 600; font-display: block; src: url("Inter-SemiBold.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 700; font-display: block; src: url("Inter-Bold.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 800; font-display: block; src: url("Inter-ExtraBold.woff2") format("woff2"); }
+/* One variable typeface, two voices: wide and heavy for names and headings,
+   normal width for everything you read. */
+@font-face { font-family: "Archivo"; font-weight: 100 900; font-stretch: 62% 125%; font-display: block; src: url("Archivo-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Archivo"; font-weight: 100 900; font-stretch: 62% 125%; font-display: block; src: url("Archivo.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+@property --a { syntax: "<number>"; inherits: true; initial-value: 356; }
+@property --b { syntax: "<number>"; inherits: true; initial-value: 344; }
 
 :root {
-  /* Surfaces */
-  --bg-0: #050506;
-  --bg-1: #0B0B0E;
-  --bg-2: #141418;
-  --bg-3: #1C1C22;
-
-  /* Brand red */
-  --red-400: #FF3B45;
-  --red-500: #E5171F;
-  --red-600: #C20F18;
-  --red-glow: rgba(255, 40, 55, .35);
-  --logo-red: #F2011F;               /* the supplied logo's red; logo use only */
-  --logo-black: #000000;             /* logo / app-icon background */
-  --accent: var(--red-500);          /* user-selectable theme accent */
+  /* Black, coal, ash: surfaces. Red, ember: brand. White: text. */
+  --bg-0: #000;
+  --coal: #121011;
+  --ash: #1F1B1C;
+  --line: rgba(255, 255, 255, .1);
+  --red-400: #FF3B45;               /* red text on black, 5.8:1 */
+  --red-500: #E5171F;               /* fills; white on it is 4.7:1 */
+  --red-600: #8E0B12;
+  --logo-red: #F2011F;
+  --accent: var(--red-500);
   --accent-hi: var(--red-400);
+  --text-1: #fff;
+  --text-2: rgba(255, 255, 255, .74);
+  --text-3: rgba(255, 255, 255, .58);
 
-  /* Text contrast on --bg-0: 20.4:1 / 10.4:1 / 6.5:1. --text-3 is .56 (not the
-     brief's .48, which is 4.9:1) to keep margin on glass. Red text on dark uses
-     --red-400 (5.8:1); --red-500 is 4.3:1, so use it for fills, not small text.
-     White on --red-500 fills is 4.7:1. */
-  --text-1: #FFFFFF;
-  --text-2: rgba(255, 255, 255, .72);
-  --text-3: rgba(255, 255, 255, .56);
+  --font: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --wide: 122%;
 
-  /* Glass */
-  --glass-bg: rgba(255, 255, 255, .06);
-  --glass-bg-strong: rgba(22, 22, 28, .62);
-  --glass-border: rgba(255, 255, 255, .12);
-  --glass-blur: 24px;
-  --glass-filter: blur(var(--glass-blur)) saturate(160%);
+  --r-s: 6px;                        /* covers in rows */
+  --r-m: 12px;                       /* covers in shelves, panels */
+  --r-l: 26px;                       /* sheets, dock */
 
-  /* Shape */
-  --radius-s: 10px;
-  --radius-m: 16px;
-  --radius-l: 24px;
-  --radius-pill: 999px;
+  --out: cubic-bezier(.16, 1, .3, 1);
+  --spring: cubic-bezier(.22, 1.12, .36, 1);
+  --sheet: cubic-bezier(.32, .72, 0, 1);
+  --io: cubic-bezier(.65, 0, .35, 1);
+  --fast: 140ms;
+  --med: 240ms;
+  --slow: 420ms;
 
-  /* Spacing scale (4 px grid) */
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
-
-  /* Type */
-  --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --fs-xs: 12px; --fs-s: 13px; --fs-m: 15px; --fs-l: 18px; --fs-xl: 24px; --fs-2xl: 32px;
-  --track-tight: -0.02em;
-
-  /* Motion: springs approximated with overshooting curves; transform/opacity only. */
-  --ease-out: cubic-bezier(.2, 0, 0, 1);
-  --ease-spring: cubic-bezier(.34, 1.36, .64, 1);
-  --dur-fast: 140ms;
-  --dur-med: 260ms;
-  --dur-slow: 420ms;
-
-  /* Layout */
-  --touch: 48px;
-  --nav-h: 64px;
-  --mini-h: 64px;
+  --side: 18px;
+  --nav-h: 58px;
+  --mini-h: 62px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* ---------------------------------------------------------------- base --- */
 *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg-0); color: var(--text-1); }
-body {
-  font-family: var(--font);
-  font-size: var(--fs-m);
-  font-feature-settings: "tnum" 1, "cv11" 1;
-  -webkit-font-smoothing: antialiased;
-  overscroll-behavior: none;
-  user-select: none;
-}
-button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+body { font-family: var(--font); font-size: 15px; font-feature-settings: "tnum" 1; -webkit-font-smoothing: antialiased; overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
+h1, h2, h3, h4, h5, p { margin: 0; }
+h2, h3, h4, h5 { font-stretch: var(--wide); font-weight: 750; letter-spacing: -.015em; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
-/* Brand background: red-to-black wash, drifting very slowly. */
-.tm-backdrop {
-  position: fixed; inset: -20%; z-index: 0; pointer-events: none;
-  background:
-    radial-gradient(60% 45% at 15% 0%, rgba(194, 15, 24, .55), transparent 70%),
-    radial-gradient(50% 40% at 100% 100%, rgba(255, 59, 69, .16), transparent 70%),
-    var(--bg-0);
-  animation: tm-drift 40s ease-in-out infinite alternate;
-  will-change: transform;
-}
-@keyframes tm-drift { to { transform: translate3d(4%, 3%, 0) scale(1.05); } }
+/* Glass is for what floats over music: the dock, sheets and dialogs. */
+.glass { background: rgba(20, 15, 16, .72); -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%); border: 1px solid rgba(255, 255, 255, .09); border-top-color: rgba(255, 255, 255, .2); }
+.reduce-effects .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: #181415; }
 
-/* ---------------------------------------------------------------- glass --- */
-.glass {
-  background: var(--glass-bg-strong);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-  border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 8px 32px rgba(0, 0, 0, .35);
-}
-.glass::after { /* faint noise so large glass panels do not band */
-  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: .05;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='96' height='96' filter='url(%23n)'/></svg>");
-}
-.glass.active, .glass:focus-within { box-shadow: inset 0 1px 0 rgba(255,255,255,.1), 0 0 0 1px rgba(255,59,69,.35), 0 8px 32px var(--red-glow); }
+.press { transition: transform 260ms var(--spring), background var(--fast), color var(--fast); }
+.press:active { transform: scale(.95); transition-duration: 60ms; }
+button:disabled { opacity: .4; }
+.icon-btn { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; flex: none; }
+.ico { width: 24px; height: 24px; display: inline-grid; flex: none; }
+.ico svg { width: 100%; height: 100%; }
+.chip { height: 38px; padding: 0 16px; border-radius: 19px; display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; font-size: 14px; font-weight: 550; background: var(--ash); color: var(--text-1); }
+.chip.on { background: #fff; color: #000; }
+.chip .ico { width: 18px; height: 18px; }
+.btn { height: 46px; padding: 0 22px; border-radius: 23px; font-weight: 650; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none; }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.ghost { background: rgba(255, 255, 255, .12); }
+.btn.small { height: 36px; padding: 0 14px; font-size: 14px; font-stretch: 100%; letter-spacing: 0; }
+.btn .ico { width: 18px; height: 18px; }
 
-/* "Reduce effects": no live blur, no drift, no noise; also auto-applied when
-   frame time degrades. */
-.reduce-effects .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(20, 20, 25, .96); }
-.reduce-effects .glass::after, .reduce-effects .tm-backdrop { animation: none; display: none; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
-}
+/* A song without a cover, or while it loads, shows the mark. */
+.art { position: relative; flex: none; overflow: hidden; border-radius: var(--r-s); background: linear-gradient(160deg, #2b0a0d, #0d0607 70%); }
+.art::before { content: ""; position: absolute; inset: 27%; background: url("mark.svg") center / contain no-repeat; opacity: .85; }
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.art.plain { display: grid; place-items: center; background: var(--ash); }
+.art.plain::before { display: none; }
 
-/* ------------------------------------------------------------ controls --- */
-.press { transition: transform var(--dur-fast) var(--ease-out); }
-.press:active { transform: scale(.94); }
-.icon-btn { width: var(--touch); height: var(--touch); display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--text-1); }
-.icon-btn svg { width: 24px; height: 24px; }
-.play-btn { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: var(--text-1); color: var(--bg-0); box-shadow: 0 8px 28px var(--red-glow); }
-.play-btn svg { width: 30px; height: 30px; }
-.chip { height: 36px; padding: 0 var(--sp-4); border-radius: var(--radius-pill); display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-s); font-weight: 600; background: var(--glass-bg); border: 1px solid var(--glass-border); color: var(--text-2); }
-.chip.on { background: var(--text-1); color: var(--bg-0); border-color: transparent; }
-
-/* Album art placeholder: Rust/JS supply --a/--b hues per track. */
-/* Artwork tile: the TecnoMusic mark on near-black (tinted by the song's hue)
-   until real artwork loads on top, or when a song has none. */
-.art { border-radius: var(--radius-s); flex: none; position: relative; overflow: hidden;
-  background: radial-gradient(120% 90% at 20% 0%, hsl(var(--a, 355) 45% 16%), #0c0c0f 70%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
-.art::before { content: ""; position: absolute; inset: 26%; background: url("mark.svg") center / contain no-repeat; opacity: .92; }
-
-/* Skeleton shimmer */
-.skeleton { background: linear-gradient(90deg, var(--bg-2) 0%, var(--bg-3) 50%, var(--bg-2) 100%); background-size: 200% 100%; animation: tm-shimmer 1.2s linear infinite; border-radius: var(--radius-s); }
-@keyframes tm-shimmer { to { background-position: -200% 0; } }
-
-/* Equaliser bars (now-playing indicator) */
-.eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
-.eq i { width: 3px; height: 100%; border-radius: 2px; background: var(--accent-hi); transform-origin: bottom; animation: tm-eq .9s ease-in-out infinite; }
+.skeleton { background: linear-gradient(90deg, #141112 0%, #241c1e 50%, #141112 100%); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; border-radius: var(--r-s); }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; flex: none; }
+.eq i { width: 3px; height: 100%; border-radius: 1px; background: var(--red-400); transform-origin: bottom; animation: eq .9s steps(5) infinite; }
 .eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
 .eq.paused i { animation-play-state: paused; }
-@keyframes tm-eq { 0%,100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
+@keyframes eq { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }

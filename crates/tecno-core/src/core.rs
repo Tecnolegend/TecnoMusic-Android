@@ -59,6 +59,10 @@ pub struct Settings {
     pub visualizer: bool,
     /// Shake the phone twice to skip (Android).
     pub shake_skip: bool,
+    /// Play every song at about the same loudness.
+    pub level: bool,
+    /// Skip silence at the start and end of songs.
+    pub trim: bool,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -79,6 +83,8 @@ impl Default for Settings {
             show_clips: false,
             visualizer: true,
             shake_skip: false,
+            level: false,
+            trim: false,
             volume: 1.0,
             shuffle: false,
             repeat: Repeat::Off,
@@ -106,6 +112,8 @@ pub struct Core {
     pub scan_progress: AtomicU64,
     /// Bumped when the library changes (scan finished, download, delete).
     pub library_version: AtomicU64,
+    /// Bumped when a song's sound has been measured.
+    pub analysis_version: AtomicU64,
     /// Seed of the running radio; the queue is topped up while it is set.
     radio: Mutex<Option<Track>>,
     radio_busy: AtomicBool,
@@ -140,6 +148,16 @@ impl Core {
         player.send(Command::Eq(settings.eq.clone()));
         player.send(Command::Effects(settings.effects));
         player.send(Command::Repeat(settings.repeat));
+        player.send(Command::Level(settings.level));
+        player.send(Command::Trim(settings.trim));
+        let cues = Arc::clone(&lib);
+        player.set_cues(move |id| {
+            cues.analysis(id).map(|a| crate::player::Cue {
+                gain: a.gain(),
+                start_ms: a.start_ms,
+                end_ms: a.end_ms,
+            })
+        });
         let downloads = Downloads::start(Arc::clone(&lib), paths.downloads.clone(), paths.art());
         let core = Arc::new(Core {
             lib,
@@ -150,6 +168,7 @@ impl Core {
             scanning: AtomicBool::new(false),
             scan_progress: AtomicU64::new(0),
             library_version: AtomicU64::new(0),
+            analysis_version: AtomicU64::new(0),
             radio: Mutex::new(None),
             radio_busy: AtomicBool::new(false),
             sleep: Mutex::new(None),
@@ -158,6 +177,7 @@ impl Core {
         core.restore_session();
         Core::spawn_monitor(Arc::downgrade(&core));
         Core::spawn_metadata_worker(Arc::downgrade(&core));
+        Core::spawn_analysis_worker(Arc::downgrade(&core));
         Ok(core)
     }
 
@@ -180,6 +200,12 @@ impl Core {
         }
         if s.gapless != before.gapless {
             self.player.send(Command::Gapless(s.gapless));
+        }
+        if s.level != before.level {
+            self.player.send(Command::Level(s.level));
+        }
+        if s.trim != before.trim {
+            self.player.send(Command::Trim(s.trim));
         }
         if s.eq != before.eq {
             self.player.send(Command::Eq(s.eq.clone()));
@@ -410,6 +436,151 @@ impl Core {
         None
     }
 
+    // -------------------------------------------------------------- sound --
+
+    /// Waveform bars of a song: measured, or what has been heard of a stream
+    /// so far. Empty when nothing is known yet.
+    pub fn wave(&self, t: &Track) -> Vec<u8> {
+        match self.lib.analysis(&t.id) {
+            Some(a) => a.wave,
+            None => self.player.live_wave(&t.id),
+        }
+    }
+
+    /// (measured, all) songs on this device.
+    pub fn analysis_progress(&self) -> (usize, usize) {
+        let done = self.lib.sound_points().len();
+        (done, done + self.lib.unmeasured())
+    }
+
+    /// Every measured song placed on the sound map.
+    pub fn sound_map(&self) -> Vec<MapPoint> {
+        place(self.lib.sound_points())
+    }
+
+    /// Plays songs of about this energy (0 calm ..= 1 intense), the ones this
+    /// listener likes first, ordered so the tempo drifts instead of jumping.
+    /// Returns how many songs were queued.
+    pub fn flow(&self, energy: f32) -> usize {
+        let picks = self.flow_tracks(energy, 40);
+        let n = picks.len();
+        if n > 0 {
+            self.set_shuffle(false);
+            self.play(&picks, 0);
+        }
+        n
+    }
+
+    fn flow_tracks(&self, energy: f32, limit: usize) -> Vec<Track> {
+        let profile = taste::Profile::build(&self.lib);
+        let salt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut scored: Vec<(f32, MapPoint)> = self
+            .sound_map()
+            .into_iter()
+            .map(|p| {
+                let jitter = crate::model::fnv1a(format!("{salt}{}", p.id).as_bytes()) % 100;
+                let far = (p.y - energy).abs();
+                (jitter as f32 / 400.0 - far * 6.0, p)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // A wide net by sound, then taste picks from it.
+        scored.truncate(limit * 2);
+        let mut picks: Vec<(f32, Track, (f32, f32))> = scored
+            .into_iter()
+            .filter_map(|(s, p)| {
+                let t = self.lib.get(&p.id)?;
+                let mut liking = profile.score(&t).clamp(-20.0, 4.0) * 0.15;
+                if profile.recent.contains(&t.id) {
+                    liking -= 0.3;
+                }
+                Some((s + liking, t, (p.bpm, p.energy)))
+            })
+            .collect();
+        picks.sort_by(|a, b| b.0.total_cmp(&a.0));
+        picks.truncate(limit);
+        let at: Vec<_> = picks.iter().map(|p| Some(p.2)).collect();
+        crate::analysis::flow_order(at.first().copied().flatten(), &at)
+            .into_iter()
+            .map(|i| picks[i].1.clone())
+            .collect()
+    }
+
+    /// Plays the songs with these ids, in order. Returns how many were found.
+    pub fn play_ids(&self, ids: &[String]) -> usize {
+        let list = self.lib.by_ids(ids);
+        if !list.is_empty() {
+            self.set_shuffle(false);
+            self.play(&list, 0);
+        }
+        list.len()
+    }
+
+    /// Reorders the rest of the queue so tempo and energy flow from song to
+    /// song. False when too little of it has been measured.
+    pub fn smooth_queue(&self) -> bool {
+        let st = self.player.status();
+        let queue = self.player.queue();
+        let from = st.queue_pos.map(|p| p + 1).unwrap_or(0);
+        let feel = |t: &Track| self.lib.analysis(&t.id).map(|a| (a.bpm, a.energy));
+        let upcoming: Vec<_> = queue.iter().skip(from).map(feel).collect();
+        if upcoming.iter().flatten().count() < 2 {
+            return false;
+        }
+        let now = st.track.as_ref().and_then(feel);
+        self.player
+            .send(Command::ReorderUpcoming(crate::analysis::flow_order(
+                now, &upcoming,
+            )));
+        true
+    }
+
+    /// Measures songs one at a time in the background, the one being played
+    /// first, resting as long as it works so the phone stays cool.
+    fn spawn_analysis_worker(core: std::sync::Weak<Core>) {
+        let _ = std::thread::Builder::new()
+            .name("tm-analysis".into())
+            .spawn(move || {
+                let mut idle_at = None;
+                loop {
+                    let Some(c) = core.upgrade() else { return };
+                    let playing = c
+                        .player
+                        .status()
+                        .track
+                        .filter(|t| !t.is_remote() && !c.lib.is_measured(&t.id));
+                    let version = c.library_version.load(Ordering::Relaxed);
+                    // Nothing was left last time and nothing has been added since.
+                    let done = idle_at == Some(version);
+                    let next = match playing {
+                        Some(t) => Some(t),
+                        None if done || c.is_scanning() => None,
+                        None => c.lib.needing_analysis(1).pop(),
+                    };
+                    let Some(t) = next else {
+                        if !c.is_scanning() {
+                            idle_at = Some(version);
+                        }
+                        drop(c);
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let started = Instant::now();
+                    let result = crate::analysis::analyze(&t);
+                    if let Err(e) = &result {
+                        tracing::debug!("can't measure {}: {e}", t.location);
+                    }
+                    c.lib.set_analysis(&t.id, result.as_ref().ok());
+                    c.analysis_version.fetch_add(1, Ordering::Relaxed);
+                    drop(c);
+                    std::thread::sleep(started.elapsed().min(Duration::from_secs(3)));
+                }
+            });
+    }
+
     // -------------------------------------------------------------- taste --
 
     /// "Not interested": never suggested again, and fewer songs like it.
@@ -522,9 +693,9 @@ impl Core {
         }
         let local: u64 = self
             .lib
-            .tracks(Some(Source::Local), Default::default())
+            .local_paths()
             .iter()
-            .filter_map(|t| std::fs::metadata(&t.location).ok())
+            .filter_map(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
             .sum();
         (
@@ -631,6 +802,7 @@ impl Core {
             .spawn(move || {
                 let mut last_started = 0;
                 let mut last_save = std::time::Instant::now();
+                let mut saved = (u64::MAX, None, 0);
                 // The song being heard, and how far it got: (track, max position, duration).
                 let mut heard: Option<(Track, u64, u64)> = None;
                 let mut fading: Option<(Instant, f32)> = None;
@@ -688,12 +860,16 @@ impl Core {
                     } else if let Some((_, v)) = fading.take() {
                         core.player.set_volume(v);
                     }
+                    // Only write the session when something moved.
+                    let now = (st.queue_version, st.queue_pos, st.position_ms / 1000);
                     if last_save.elapsed() > Duration::from_secs(5)
                         && st.state != PlayState::Loading
+                        && now != saved
                     {
+                        saved = now;
                         last_save = std::time::Instant::now();
                         let session = Session {
-                            queue: core.player.queue(),
+                            queue: core.player.queue().to_vec(),
                             pos: st.queue_pos.unwrap_or(0),
                             position_ms: st.position_ms,
                         };
@@ -705,6 +881,40 @@ impl Core {
             })
             .expect("spawn monitor");
     }
+}
+
+/// A song on the sound map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapPoint {
+    pub id: String,
+    pub bpm: f32,
+    pub energy: f32,
+    /// Slow (0) to fast (1), and calm (0) to intense (1), relative to the rest
+    /// of the library so the map is always filled.
+    pub x: f32,
+    pub y: f32,
+}
+
+/// `songs` come sorted by energy.
+fn place(songs: Vec<(String, f32, f32)>) -> Vec<MapPoint> {
+    let last = songs.len().saturating_sub(1).max(1) as f32;
+    let mut by_tempo: Vec<usize> = (0..songs.len()).collect();
+    by_tempo.sort_by(|a, b| songs[*a].1.total_cmp(&songs[*b].1));
+    let mut x = vec![0.0; songs.len()];
+    for (rank, i) in by_tempo.into_iter().enumerate() {
+        x[i] = rank as f32 / last;
+    }
+    songs
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, bpm, energy))| MapPoint {
+            id,
+            bpm,
+            energy,
+            x: x[i],
+            y: i as f32 / last,
+        })
+        .collect()
 }
 
 /// Runs blocking work on a thread and awaits it from any executor (the UI).
@@ -779,5 +989,100 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(core.player.queue().len(), 2);
+    }
+
+    #[test]
+    fn measures_the_library_and_flows_by_energy() {
+        let dir = tempfile::tempdir().unwrap();
+        // Filled before the core opens, so its worker finds nothing to measure.
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        let lib = Library::open(&dir.path().join("data/library.db")).unwrap();
+        for i in 0..30u32 {
+            let mut t = Track::new(format!("local:{i}"), format!("S{i}"), format!("/x/{i}.mp3"));
+            t.artist = format!("A{}", i % 5);
+            lib.upsert(&t, 1, 1).unwrap();
+            let a = crate::analysis::Analysis {
+                bpm: 60.0 + i as f32 * 4.0,
+                energy: i as f32 / 30.0,
+                ..Default::default()
+            };
+            lib.set_analysis(&t.id, Some(&a));
+        }
+        let core = Core::open(paths(dir.path())).unwrap();
+        let map = core.sound_map();
+        assert_eq!((map[0].x, map[0].y), (0.0, 0.0));
+        assert_eq!((map[29].x, map[29].y), (1.0, 1.0));
+        let n = |t: &Track| t.title[1..].parse::<u32>().unwrap();
+        let (calm, hard) = (core.flow_tracks(0.05, 6), core.flow_tracks(0.95, 6));
+        assert_eq!((calm.len(), hard.len()), (6, 6));
+        assert!(calm.iter().all(|t| n(t) < 15), "{calm:?}");
+        assert!(hard.iter().all(|t| n(t) > 14), "{hard:?}");
+        assert_eq!(core.analysis_progress(), (30, 30));
+    }
+
+    /// Polls the player until `ok`, or fails after ten seconds.
+    fn wait(core: &Core, what: &str, ok: impl Fn(&crate::player::Status) -> bool) {
+        let start = Instant::now();
+        loop {
+            let st = core.player.status();
+            if ok(&st) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: {st:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn trims_silence_and_repeats_a_part() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        let file = dir.path().join("a.wav");
+        crate::testutil::write_sine_wav(&file, 44_100, 2, 6.0, 440.0);
+        let file2 = dir.path().join("b.wav");
+        crate::testutil::write_sine_wav(&file2, 44_100, 2, 4.0, 440.0);
+        let lib = Library::open(&dir.path().join("data/library.db")).unwrap();
+        let mut list = Vec::new();
+        for (id, f) in [("local:a", &file), ("local:b", &file2)] {
+            let t = Track::new(id, id, f.to_string_lossy());
+            lib.upsert(&t, 1, 1).unwrap();
+            // Pretend only 2.0 s to 2.6 s of each song is audible.
+            let a = crate::analysis::Analysis {
+                start_ms: 2_000,
+                end_ms: 2_600,
+                peak: 0.5,
+                ..Default::default()
+            };
+            lib.set_analysis(id, Some(&a));
+            list.push(t);
+        }
+        let core = Core::open(paths(dir.path())).unwrap();
+        core.update_settings(|s| s.trim = true);
+        let started = Instant::now();
+        core.play(&list, 0);
+        wait(&core, "starts past the silence", |s| {
+            s.state == PlayState::Playing && s.position_ms >= 1_900
+        });
+        wait(&core, "leaves before the end silence", |s| {
+            s.track.as_ref().is_some_and(|t| t.id == "local:b")
+        });
+        assert!(started.elapsed() < Duration::from_secs(3), "played it all");
+        wait(&core, "second song starts past its silence", |s| {
+            (1_900..3_000).contains(&s.position_ms)
+        });
+
+        core.update_settings(|s| s.trim = false);
+        core.play(&list[..1], 0);
+        wait(&core, "plays from the top", |s| {
+            s.state == PlayState::Playing && (100..1_500).contains(&s.position_ms)
+        });
+        core.player.send(Command::Loop(Some((1_000, 1_700))));
+        wait(&core, "reaches the part", |s| s.position_ms >= 1_400);
+        wait(&core, "jumps back", |s| {
+            (900..1_300).contains(&s.position_ms)
+        });
+        assert_eq!(core.player.status().ab, Some((1_000, 1_700)));
+        core.player.send(Command::Loop(None));
+        wait(&core, "goes on after the part", |s| s.position_ms > 2_200);
     }
 }

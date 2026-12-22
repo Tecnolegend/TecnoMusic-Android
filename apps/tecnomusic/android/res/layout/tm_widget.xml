@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/tm_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/tm_widget_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="10dp"
+    android:paddingEnd="8dp">
+
+    <ImageView
+        android:id="@+id/tm_widget_art"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop"
+        android:src="@drawable/tm_art_fallback" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tm_widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/app_name"
+            android:textColor="#FFFFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tm_widget_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/tm_widget_idle"
+            android:textColor="#BDFFFFFF"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/tm_widget_prev"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:background="@null"
+        android:contentDescription="@string/tm_previous"
+        android:src="@drawable/ic_tm_prev"
+        android:visibility="gone" />
+
+    <ImageButton
+        android:id="@+id/tm_widget_toggle"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="@drawable/tm_widget_play"
+        android:contentDescription="@string/tm_play"
+        android:src="@drawable/ic_tm_play"
+        android:visibility="gone" />
+
+    <ImageButton
+        android:id="@+id/tm_widget_next"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:background="@null"
+        android:contentDescription="@string/tm_next"
+        android:src="@drawable/ic_tm_next"
+        android:visibility="gone" />
+</LinearLayout>

@@ -8,35 +8,86 @@ use crate::icons::{Ico, Icon};
 use crate::state::{Sheet, View, core, use_app};
 use crate::virtual_list::Window;
 
-/// URL for artwork: local thumbnails go through the `/art/` asset handler;
+/// Cover sizes in pixels: a decoded cover costs four bytes per pixel, so lists
+/// ask for no more than they show.
+pub const ROW: u32 = 144;
+pub const CARD: u32 = 360;
+pub const FULL: u32 = 0;
+
+/// URL for artwork: local covers go through the `/art/` asset handler;
 /// remote artwork only while online.
-pub fn art_url(artwork: Option<&str>, offline: bool) -> Option<String> {
+pub fn art_url(artwork: Option<&str>, offline: bool, size: u32) -> Option<String> {
     let a = artwork?;
     if a.starts_with("https://") {
         return (!offline).then(|| a.to_string());
     }
-    Some(format!("/art/{}", tecno_core::net::enc(a)))
+    Some(format!("/art/{size}/{}", tecno_core::net::enc(a)))
 }
 
 /// Artwork with the TecnoMusic mark underneath, so songs without a cover
 /// (or while it loads) show the logo instead of a blank tile.
 #[component]
-pub fn Art(artwork: Option<String>, hues: (u16, u16), class: Option<String>) -> Element {
+pub fn Art(artwork: Option<String>, class: Option<String>, size: Option<u32>) -> Element {
     let app = use_app();
     let offline = !(app.online)();
-    let url = art_url(artwork.as_deref(), offline);
-    let mut failed = use_signal(|| false);
+    let url = art_url(artwork.as_deref(), offline, size.unwrap_or(ROW));
+    // Remembers which cover failed, so the next song's cover gets its chance.
+    let mut failed = use_signal(|| None::<String>);
     let class = class.unwrap_or_default();
     rsx! {
         div {
             class: "art {class}",
-            style: "--a:{hues.0};--b:{hues.1}",
             if let Some(u) = url {
-                if !failed() {
-                    img { src: "{u}", loading: "lazy", decoding: "async", alt: "", onerror: move |_| failed.set(true) }
+                if failed.read().as_ref() != Some(&u) {
+                    img { key: "{u}", src: "{u}", loading: "lazy", decoding: "async", alt: "", onerror: move |_| failed.set(Some(u.clone())) }
                 }
             }
         }
+    }
+}
+
+/// A waveform as a CSS mask: the page draws it once and colours it by moving
+/// a single layer behind it.
+pub fn wave_mask(bars: &[f32], width: f32) -> String {
+    let n = bars.len().max(1) as f32;
+    let step = width / n;
+    let w = step * 0.62;
+    let mut d = String::with_capacity(bars.len() * 64);
+    for (i, b) in bars.iter().enumerate() {
+        let h = (b.clamp(0.0, 1.0) * 96.0).max(4.0);
+        let x = i as f32 * step + (step - w) / 2.0;
+        d.push_str(&format!(
+            "%3Crect x='{x:.1}' y='{:.1}' width='{w:.1}' height='{h:.1}' rx='{:.1}'/%3E",
+            50.0 - h / 2.0,
+            w / 2.0
+        ));
+    }
+    let url = format!(
+        "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {width} 100' preserveAspectRatio='none'%3E{d}%3C/svg%3E\")"
+    );
+    format!("-webkit-mask-image:{url};mask-image:{url}")
+}
+
+/// Averages stored bars down to `n`, as 0..=1.
+pub fn wave_bars(wave: &[u8], n: usize) -> Vec<f32> {
+    if wave.is_empty() {
+        return vec![0.0; n];
+    }
+    (0..n)
+        .map(|i| {
+            let a = i * wave.len() / n;
+            let b = ((i + 1) * wave.len() / n).max(a + 1).min(wave.len());
+            wave[a..b].iter().map(|v| *v as f32).sum::<f32>() / (b - a) as f32 / 255.0
+        })
+        .collect()
+}
+
+/// "12 songs", "1 song".
+pub fn songs(n: usize) -> String {
+    if n == 1 {
+        "1 song".into()
+    } else {
+        format!("{n} songs")
     }
 }
 
@@ -73,7 +124,7 @@ pub fn TrackRow(
             style: style.unwrap_or_default(),
             role: "button",
             onclick: move |_| app.play(&list.read(), index),
-            Art { artwork: track.artwork.clone(), hues: track.art_hues }
+            Art { artwork: track.artwork.clone() }
             div { class: "meta",
                 b { "{track.title}" }
                 small {
@@ -106,9 +157,13 @@ static SWIPE: std::sync::Mutex<Option<std::collections::HashMap<String, Track>>>
     std::sync::Mutex::new(None);
 
 fn remember_swipe(t: &Track) {
+    // Songs in the library can be looked up.
+    if t.source != Source::Online {
+        return;
+    }
     if let Ok(mut g) = SWIPE.lock() {
         let m = g.get_or_insert_with(Default::default);
-        if m.len() > 600 {
+        if m.len() > 300 {
             m.clear();
         }
         m.insert(t.id.clone(), t.clone());
@@ -116,7 +171,10 @@ fn remember_swipe(t: &Track) {
 }
 
 pub fn swipe_track(id: &str) -> Option<Track> {
-    SWIPE.lock().ok()?.as_ref()?.get(id).cloned()
+    core()
+        .lib
+        .get(id)
+        .or_else(|| SWIPE.lock().ok()?.as_ref()?.get(id).cloned())
 }
 
 /// Plain list for short collections.
@@ -135,13 +193,14 @@ pub fn TrackList(tracks: ReadSignal<Vec<Track>>) -> Element {
 const ROW_H: f64 = 60.0;
 
 /// Virtualised list for big libraries: only visible rows exist in the DOM.
-/// `scroll` is the enclosing screen's scrollTop; `offset` the list's top within it.
+/// The page reports how far the list has scrolled past the top of the screen.
+/// `rail` adds an A-Z strip to jump by first letter: (letter, first row).
 #[component]
 pub fn VirtualTrackList(
     tracks: ReadSignal<Vec<Track>>,
-    scroll: ReadSignal<f64>,
-    offset: f64,
+    rail: Option<Vec<(char, usize)>>,
 ) -> Element {
+    let scroll = use_context::<crate::ScrollTop>().0;
     // Scroll positions are only sent from the page while a virtual list is on screen.
     use_hook(|| {
         document::eval("window.__tmVirt = true");
@@ -150,12 +209,17 @@ pub fn VirtualTrackList(
         document::eval("window.__tmVirt = false");
     });
     let len = tracks.read().len();
-    if len < 120 {
+    if len < 60 {
         return rsx! { TrackList { tracks } };
     }
-    let viewport = 1200.0;
-    let w = Window::compute((scroll() - offset).max(0.0), viewport, ROW_H, len, 10);
+    let viewport = 1000.0;
+    let w = Window::compute(scroll().max(0.0), viewport, ROW_H, len, 8);
     rsx! {
+        if let Some(r) = rail.filter(|r| r.len() > 3) {
+            div { class: "az", aria_hidden: "true",
+                for (c, i) in r { i { key: "{c}", "data-i": "{i}", "{c}" } }
+            }
+        }
         div { class: "rows",
             div { class: "vlist", style: "height:{w.total_height}px",
                 for i in w.first..w.last {
@@ -177,13 +241,12 @@ pub fn Card(
     title: String,
     subtitle: String,
     artwork: Option<String>,
-    hues: (u16, u16),
     round: Option<bool>,
     onclick: EventHandler<()>,
 ) -> Element {
     rsx! {
         button { class: if round.unwrap_or(false) { "card round press" } else { "card press" }, onclick: move |_| onclick.call(()),
-            Art { artwork, hues }
+            Art { artwork, size: CARD }
             b { "{title}" }
             small { "{subtitle}" }
         }
@@ -206,7 +269,6 @@ pub fn TrackShelf(tracks: ReadSignal<Vec<Track>>) -> Element {
                             title: t.title.clone(),
                             subtitle: t.artist.clone(),
                             artwork: t.artwork.clone(),
-                            hues: t.art_hues,
                             onclick: move |_| app.play(&tracks.read(), i),
                         }
                     }
@@ -216,28 +278,24 @@ pub fn TrackShelf(tracks: ReadSignal<Vec<Track>>) -> Element {
     }
 }
 
-/// Cover for a generated mix: a 2x2 collage of its songs' artwork, or the
-/// mark on the mix's colour, with the mix name printed on it.
+/// Cover for a generated mix: one of its songs' covers under the brand's
+/// red-to-black, with the mix name set large on it.
 #[component]
-pub fn MixCover(mix: Mix, class: Option<String>) -> Element {
+pub fn MixCover(title: String, artwork: Option<String>, class: Option<String>) -> Element {
     let app = use_app();
-    let offline = !(app.online)();
-    let urls: Vec<String> = mix
-        .artwork
-        .iter()
-        .filter_map(|a| art_url(Some(a), offline))
-        .collect();
+    let url = art_url(artwork.as_deref(), !(app.online)(), CARD);
     let class = class.unwrap_or_default();
+    // "Lo-Fi Mix" reads as two lines: the name, then what it is.
+    let (name, kind) = match title.strip_suffix(" Mix") {
+        Some(n) => (n.to_string(), "mix"),
+        None => (title.clone(), ""),
+    };
     rsx! {
-        div { class: "mixcover {class}", style: "--a:{mix.hues.0};--b:{mix.hues.1}",
-            if urls.len() >= 4 {
-                div { class: "collage", for u in urls.iter().take(4) { img { key: "{u}", src: "{u}", loading: "lazy", alt: "" } } }
-            } else if let Some(u) = urls.first() {
-                img { class: "solo", src: "{u}", loading: "lazy", alt: "" }
-            } else {
-                div { class: "art" }
+        div { class: "mixcover {class}",
+            if let Some(u) = url {
+                img { src: "{u}", loading: "lazy", decoding: "async", alt: "" }
             }
-            span { class: "mixname", "{mix.title}" }
+            span { class: "mixname", "{name}" if !kind.is_empty() { br {} "{kind}" } }
         }
     }
 }
@@ -253,7 +311,7 @@ pub fn MixShelf(mixes: Vec<Mix>) -> Element {
                     rsx! {
                         button { key: "{m.id}", class: "card mix press",
                             onclick: move |_| app.push(View::Mix(m2.title.clone(), m2.subtitle.clone(), m2.tracks.clone())),
-                            MixCover { mix: m.clone() }
+                            MixCover { title: m.title.clone(), artwork: m.artwork.first().cloned() }
                             small { "{m.subtitle}" }
                         }
                     }
@@ -315,4 +373,19 @@ pub fn Empty(icon: Icon, title: String, body: String, children: Element) -> Elem
 /// Is this track available to play right now?
 pub fn playable_now(t: &Track) -> bool {
     core().playable(t).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waves_shrink_to_the_bars_shown() {
+        assert_eq!(wave_bars(&[], 3), [0.0, 0.0, 0.0]);
+        assert_eq!(wave_bars(&[255, 255, 0, 0], 2), [1.0, 0.0]);
+        assert_eq!(wave_bars(&[255], 2), [1.0, 1.0]);
+        let m = wave_mask(&[0.0, 1.0], 20.0);
+        assert_eq!(m.matches("%3Crect").count(), 4, "two bars, both properties");
+        assert!(!m.contains('<') && !m.contains('#'));
+    }
 }

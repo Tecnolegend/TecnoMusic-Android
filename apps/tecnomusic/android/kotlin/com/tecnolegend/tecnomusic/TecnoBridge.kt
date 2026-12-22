@@ -32,7 +32,12 @@ data class NowPlaying(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long,
-)
+) {
+    /** Same song details as `o`, whatever the position or play state. */
+    fun sameSong(o: NowPlaying?): Boolean =
+        o != null && title == o.title && artist == o.artist && album == o.album &&
+            artPath == o.artPath && durationMs == o.durationMs
+}
 
 /**
  * The seam between Kotlin and the Rust core (`apps/tecnomusic/src/android.rs`).
@@ -150,7 +155,9 @@ object TecnoBridge {
             android.os.SystemClock.elapsedRealtime(),
         )
         main.post {
+            val redraw = !np.sameSong(nowPlaying) || np.playing != nowPlaying?.playing
             nowPlaying = np
+            if (redraw) PlayerWidget.refresh(app, np)
             overlayWanted = overlayEnabled
             if (playing) {
                 PlaybackService.start(app)

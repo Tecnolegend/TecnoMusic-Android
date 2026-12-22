@@ -182,6 +182,23 @@ impl Queue {
         }
     }
 
+    /// Reorders everything after the current track. `perm` lists the upcoming
+    /// tracks (0 = the next one) in their new order.
+    pub fn reorder_upcoming(&mut self, perm: &[usize]) {
+        let from = self.pos.map(|p| p + 1).unwrap_or(0);
+        let up = &self.order[from.min(self.order.len())..];
+        let mut seen = vec![false; up.len()];
+        let valid = perm.len() == up.len()
+            && perm
+                .iter()
+                .all(|i| *i < up.len() && !std::mem::replace(&mut seen[*i], true));
+        if valid {
+            let new: Vec<usize> = perm.iter().map(|i| up[*i]).collect();
+            self.order.truncate(from);
+            self.order.extend(new);
+        }
+    }
+
     pub fn set_shuffle(&mut self, on: bool) {
         if on == self.shuffle {
             return;
@@ -266,6 +283,20 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(id(&q), "t7");
         assert_eq!(q.current_pos(), Some(7));
+    }
+
+    #[test]
+    fn reorders_only_what_is_still_to_come() {
+        let mut q = Queue::new();
+        q.set(tracks(4), 1);
+        q.reorder_upcoming(&[1, 0]);
+        let ids: Vec<String> = q.ordered().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["t0", "t1", "t3", "t2"]);
+        assert_eq!(id(&q), "t1");
+        // A stale or broken order changes nothing.
+        q.reorder_upcoming(&[0, 0]);
+        q.reorder_upcoming(&[0]);
+        assert_eq!(q.ordered()[2].id, "t3");
     }
 
     #[test]

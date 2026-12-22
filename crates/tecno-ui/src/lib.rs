@@ -17,6 +17,7 @@ use icons::{Ico, Icon};
 use screens::detail::{BrowseView, Detail, view_title};
 use screens::home::Home;
 use screens::library::{Downloads, Library, rescan};
+use screens::map::MapView;
 use screens::player::{CarMode, FullPlayer, MiniPlayer};
 use screens::search::Search;
 use screens::settings::Settings;
@@ -61,18 +62,36 @@ if (s) { s.classList.add('out'); setTimeout(() => s.remove(), 500); }
 #[derive(Clone, Copy)]
 pub struct ScrollTop(pub Signal<f64>);
 
-/// Frame-time meter: median of the last 120 frames once a second. Feeds the
-/// automatic "Reduce effects" fallback.
+/// Frame-time meter for the automatic "Reduce effects" fallback. It samples
+/// one second of frames when a scroll starts and is otherwise off, so an idle
+/// screen draws nothing.
 const METER_JS: &str = r#"
-const ft = []; let last = performance.now();
-const loop = (t) => { ft.push(t - last); last = t; if (ft.length > 120) ft.shift(); requestAnimationFrame(loop); };
-requestAnimationFrame(loop);
-while (true) {
-  await new Promise((r) => setTimeout(r, 1000));
-  if (document.hidden || ft.length < 120) continue;
-  const s = [...ft].sort((a, b) => a - b);
-  dioxus.send(s[s.length >> 1]);
-}
+let busy = false, last = 0;
+addEventListener('scroll', () => {
+  const now = performance.now();
+  if (busy || now - last < 4000) return;
+  busy = true; last = now;
+  const ft = []; let prev = 0;
+  const step = (t) => {
+    if (prev) ft.push(t - prev);
+    prev = t;
+    if (performance.now() - now < 1000) return requestAnimationFrame(step);
+    busy = false;
+    if (ft.length < 10) return;
+    ft.sort((a, b) => a - b);
+    dioxus.send(ft[ft.length >> 1]);
+  };
+  requestAnimationFrame(step);
+}, { capture: true, passive: true });
+await new Promise(() => {});
+"#;
+
+/// Tells Rust when the app goes to the background, so it can stop polling.
+const VISIBLE_JS: &str = r#"
+const tell = () => dioxus.send(!document.hidden);
+document.addEventListener('visibilitychange', tell);
+tell();
+await new Promise(() => {});
 "#;
 
 /// Touch gestures that follow the finger: the player drags down to close,
@@ -191,7 +210,8 @@ await new Promise(() => {});
 
 /// Scrolling stays inside the page: the header firms up via a class on <body>
 /// (no Rust round trip), and a position is sent to Rust only while a
-/// virtualised list is on screen, at most once per 30 px.
+/// virtualised list is on screen, at most once per 30 px: how far the top of
+/// that list has scrolled past the top of the screen.
 const SCROLL_JS: &str = r#"
 let ticking = false, last = -999;
 addEventListener('scroll', (e) => {
@@ -200,11 +220,31 @@ addEventListener('scroll', (e) => {
   ticking = true;
   requestAnimationFrame(() => {
     ticking = false;
-    const top = el.scrollTop;
-    document.body.classList.toggle('scrolled', top > 8);
-    if (window.__tmVirt && Math.abs(top - last) >= 30) { last = top; dioxus.send(top); }
+    document.body.classList.toggle('scrolled', el.scrollTop > 8);
+    if (!window.__tmVirt) return;
+    const list = el.querySelector('.vlist');
+    const top = list ? el.getBoundingClientRect().top - list.getBoundingClientRect().top : 0;
+    if (Math.abs(top - last) >= 30) { last = top; dioxus.send(top); }
   });
 }, { capture: true, passive: true });
+// The A-Z rail: slide along it to jump through the list.
+const jump = (e) => {
+  const rail = e.target.closest && e.target.closest('.az');
+  if (!rail) return;
+  const p = e.touches ? e.touches[0] : e, r = rail.getBoundingClientRect(), n = rail.children.length;
+  const k = Math.max(0, Math.min(n - 1, Math.floor((p.clientY - r.top) / r.height * n)));
+  const at = rail.children[k], list = document.querySelector('.vlist, .rows.flat'), scr = rail.closest('.screen') || document.querySelector('.screen');
+  if (!at || !list || !scr) return;
+  if (e.cancelable) e.preventDefault();
+  rail.dataset.at = at.textContent; rail.style.setProperty('--k', (k + 0.5) / n);
+  rail.classList.add('on');
+  scr.scrollTop += list.getBoundingClientRect().top - scr.getBoundingClientRect().top + at.dataset.i * 60 - 70;
+};
+const drop = () => document.querySelector('.az.on')?.classList.remove('on');
+addEventListener('touchstart', jump, { passive: false });
+addEventListener('touchmove', jump, { passive: false });
+addEventListener('touchend', drop); addEventListener('touchcancel', drop);
+addEventListener('mousedown', jump); addEventListener('mouseup', drop);
 window.__tmScrollReset = () => { last = -999; document.body.classList.remove('scrolled'); };
 await new Promise(() => {});
 "#;
@@ -214,19 +254,22 @@ await new Promise(() => {});
 /// attack, slow release) and draws on a canvas at the display's refresh rate.
 const VIZ_JS: &str = r#"
 const N = 16;
-let cur = new Float32Array(N), tgt = new Float32Array(N), seen = 0, hue = 356, frame = 0, bass = 0;
+let cur = new Float32Array(N), tgt = new Float32Array(N), seen = 0, hue = 356, frame = 0, bass = 0, running = false;
 (async () => {
   while (true) {
     const m = await dioxus.recv();
     for (let i = 0; i < N; i++) tgt[i] = (m[i] || 0) / 255;
     seen = performance.now();
+    if (!running) { running = true; requestAnimationFrame(draw); }
   }
 })();
 const draw = () => {
-  requestAnimationFrame(draw);
   const c = document.getElementById('tm-viz');
-  if (!c || !c.offsetParent) return;
-  if (performance.now() - seen > 250) tgt.fill(0);
+  const quiet = performance.now() - seen;
+  // Settled after the music stopped: stop drawing until it starts again.
+  if (!c || quiet > 1500) { running = false; return; }
+  requestAnimationFrame(draw);
+  if (quiet > 250) tgt.fill(0);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -254,7 +297,6 @@ const draw = () => {
     x.fill();
   }
 };
-requestAnimationFrame(draw);
 await new Promise(() => {});
 "#;
 
@@ -274,26 +316,41 @@ pub fn App() -> Element {
     let mut scroll_sig = scroll.0;
     let mut tint = use_signal(|| None::<u16>);
 
-    // Artwork thumbnails from the cache folder, served at /art/<path>.
+    // Artwork from the cache folder.
     dioxus_desktop::use_asset_handler("art", move |req, responder| {
         use dioxus_desktop::wry::http::Response;
+        // /art/<size>/<path>. Reading and shrinking happens off the UI thread.
         let raw = req.uri().path().trim_start_matches("/art/");
-        let path = percent_decode(raw);
-        let allowed = std::path::Path::new(&path).starts_with(&core().paths.cache);
-        let body = if allowed {
-            std::fs::read(&path).ok()
-        } else {
-            None
-        };
-        let resp = match body {
-            Some(b) => Response::builder()
-                .header("Content-Type", "image/jpeg")
-                .header("Cache-Control", "max-age=31536000")
-                .body(b),
-            None => Response::builder().status(404).body(Vec::new()),
-        };
-        if let Ok(r) = resp {
-            responder.respond(r);
+        let (size, raw) = raw.split_once('/').unwrap_or(("0", raw));
+        let size = size.parse::<u32>().unwrap_or(0);
+        let path = std::path::PathBuf::from(percent_decode(raw));
+        let _ = art_pool().send(Box::new(move || {
+            let body = path
+                .starts_with(&core().paths.cache)
+                .then(|| match size {
+                    0 => Some(path.clone()),
+                    n => tecno_core::scanner::thumbnail(&path, n),
+                })
+                .flatten()
+                .and_then(|p| std::fs::read(p).ok());
+            let resp = match body {
+                Some(b) => Response::builder()
+                    .header("Content-Type", "image/jpeg")
+                    .header("Cache-Control", "max-age=31536000")
+                    .body(b),
+                None => Response::builder().status(404).body(Vec::new()),
+            };
+            if let Ok(r) = resp {
+                responder.respond(r);
+            }
+        }));
+    });
+
+    let mut visible = use_signal(|| true);
+    use_future(move || async move {
+        let mut eval = document::eval(VISIBLE_JS);
+        while let Ok(v) = eval.recv::<bool>().await {
+            visible.set(v);
         }
     });
 
@@ -302,7 +359,12 @@ pub fn App() -> Element {
         let mut last_queue = u64::MAX;
         let mut last_err = 0;
         let mut last_lib = 0;
+        let mut last_wave = 0;
         loop {
+            // In the background nobody is looking: check once a second.
+            if !*visible.peek() {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+            }
             let st = core().player.status();
             if st.queue_version != last_queue {
                 last_queue = st.queue_version;
@@ -322,6 +384,14 @@ pub fn App() -> Element {
                 last_lib = lv;
                 app.refresh_library();
             }
+            let av = core()
+                .analysis_version
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if av != last_wave {
+                last_wave = av;
+                let mut v = app.sound_version;
+                v.set(av);
+            }
             // The clock goes to its own signal; `status` changes only when
             // something other than the position does.
             let mut position = app.position;
@@ -330,12 +400,10 @@ pub fn App() -> Element {
             }
             let mut status = app.status;
             let changed = {
+                let mut st = st.clone();
                 let cur = status.peek();
-                let mut a = st.clone();
-                let mut b = cur.clone();
-                a.position_ms = 0;
-                b.position_ms = 0;
-                a != b
+                st.position_ms = cur.position_ms;
+                *cur != st
             };
             if changed {
                 status.set(st);
@@ -393,7 +461,7 @@ pub fn App() -> Element {
             let busy = app.scanning.peek().is_some();
             slow = if median > 22.0 && !busy { slow + 1 } else { 0 };
             let mut auto = app.auto_reduce;
-            if slow >= 5 && !*auto.peek() && !app.settings.peek().reduce_effects {
+            if slow >= 3 && !*auto.peek() && !app.settings.peek().reduce_effects {
                 tracing::warn!(
                     "frame time degraded (median {median:.1} ms): reducing effects for this session"
                 );
@@ -457,9 +525,11 @@ pub fn App() -> Element {
         let eval = document::eval(VIZ_JS);
         let mut on = false;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(33)).await;
-            let want =
-                *app.player_open.peek() && *app.playing.peek() && app.settings.peek().visualizer;
+            tokio::time::sleep(Duration::from_millis(if on { 33 } else { 250 })).await;
+            let want = *app.player_open.peek()
+                && *app.playing.peek()
+                && *visible.peek()
+                && app.settings.peek().visualizer;
             if want != on {
                 on = want;
                 core().player.set_visualizer(on);
@@ -527,16 +597,17 @@ pub fn App() -> Element {
         document::Stylesheet { href: "{ASSETS}/theme.css" }
         document::Stylesheet { href: "{ASSETS}/app.css" }
         div { class: "{class}", style: "--a:{hues.0};--b:{hues.1};--accent:{settings.accent};--accent-hi:{settings.accent}",
-            div { class: "ambient", i {} i {} i {} }
+            div { class: "ambient" }
 
             // Top bar: brand on tabs, back + title on detail views.
-            div { class: "topbar glass",
+            div { class: "topbar",
                 if let Some(v) = &top {
                     button { class: "icon-btn press back", aria_label: "Back", onclick: move |_| { app.back(); }, Ico { icon: Icon::Back } }
                     h1 { "{view_title(v)}" }
                 } else {
-                    h1 { class: "brand", img { src: "{ASSETS}/mark.svg", alt: "" } span { "Tecno" b { "Music" } } }
+                    h1 { class: "brand", img { src: "{ASSETS}/mark.svg", alt: "TecnoMusic" } if tab == Tab::Home { "TecnoMusic" } else if tab == Tab::Search { "Search" } else { "Library" } }
                     if !(app.online)() { span { class: "offline-dot", "Offline" } }
+                    button { class: "icon-btn press", aria_label: "Sound map", onclick: move |_| app.push(View::Map), Ico { icon: Icon::Dots } }
                     button { class: "icon-btn press", aria_label: "Your listening", onclick: move |_| app.push(View::Stats), Ico { icon: Icon::Chart } }
                     button { class: "icon-btn press", aria_label: "Settings", onclick: move |_| app.push(View::Settings), Ico { icon: Icon::Gear } }
                 }
@@ -546,6 +617,7 @@ pub fn App() -> Element {
                 match top {
                     Some(View::Settings) => rsx! { Settings {} },
                     Some(View::Downloads) => rsx! { Downloads {} },
+                    Some(View::Map) => rsx! { MapView {} },
                     Some(View::Stats) => rsx! { StatsView {} },
                     Some(View::Credits) => rsx! { CreditsView {} },
                     Some(View::Browse(t, k)) => rsx! { BrowseView { title: t, kind: k } },
@@ -559,8 +631,8 @@ pub fn App() -> Element {
             }
 
             if has_track { MiniPlayer {} }
-            nav { class: "nav glass",
-                for (label, icon, t) in [("Home", Icon::Home, Tab::Home), ("Search", Icon::Search, Tab::Search), ("Your Library", Icon::Library, Tab::Library)] {
+            nav { class: "nav",
+                for (label, icon, t) in [("Home", Icon::Home, Tab::Home), ("Search", Icon::Search, Tab::Search), ("Library", Icon::Library, Tab::Library)] {
                     button {
                         key: "{label}",
                         class: if tab == t && on_tab { "on" } else { "" },
@@ -582,6 +654,33 @@ pub fn App() -> Element {
             if !settings.onboarded { Onboarding {} }
         }
     }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Two threads that serve artwork: enough to keep up with a fling, few enough
+/// that decoding covers never piles up in memory.
+fn art_pool() -> &'static std::sync::mpsc::Sender<Job> {
+    static POOL: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        for _ in 0..2 {
+            let rx = std::sync::Arc::clone(&rx);
+            let _ = std::thread::Builder::new()
+                .name("tm-covers".into())
+                .spawn(move || {
+                    loop {
+                        let job = rx.lock().ok().and_then(|r| r.recv().ok());
+                        match job {
+                            Some(j) => j(),
+                            None => return,
+                        }
+                    }
+                });
+        }
+        tx
+    })
 }
 
 /// UI hues for a cover colour: brand red unless the cover is clearly another colour.
@@ -620,7 +719,7 @@ fn Onboarding() -> Element {
     rsx! {
         div { class: "onboard",
             img { src: "{ASSETS}/logo-lockup.svg", alt: "TecnoMusic" }
-            div { class: "card-g glass",
+            div {
                 h2 { "All your music. One place." }
                 p { "Your songs, plus free music to stream and discover." }
                 div { style: "display:flex;gap:10px;flex-wrap:wrap",

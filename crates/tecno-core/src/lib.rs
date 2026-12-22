@@ -1,6 +1,7 @@
 //! TecnoMusic engine: playback, library, providers, downloads and settings.
 //! Pure Rust; no UI or platform types.
 
+pub mod analysis;
 pub mod core;
 pub mod demo;
 pub mod downloads;

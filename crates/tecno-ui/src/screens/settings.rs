@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::components::Switch;
+use crate::components::{Switch, songs};
 use crate::icons::{Ico, Icon};
 use crate::screens::library::rescan;
 use crate::state::{Sheet, View, core, platform, use_app};
@@ -12,10 +12,13 @@ pub fn Settings() -> Element {
     let s = app.settings.read().clone();
     let android = platform().name() == "android";
     let xf = s.crossfade_ms / 1000;
-    let songs = core().lib.count(None);
+    let total = core().lib.count(None);
     let saved = core().lib.count(Some(tecno_core::Source::Downloaded));
     let clips = core().lib.clip_count();
     let scanning = core().is_scanning();
+    let _ = app.sound_version.read();
+    let (done, all) = core().analysis_progress();
+    let left = all - done;
     let fx_name = tecno_core::player::dsp::EFFECT_PRESETS
         .iter()
         .find(|(_, p)| *p == s.effects)
@@ -23,18 +26,13 @@ pub fn Settings() -> Element {
         .unwrap_or("Custom");
     rsx! {
         div { class: "settings",
-            div { class: "set-hero glass",
+            div { class: "set-hero",
                 img { src: "{crate::ASSETS}/mark.svg", alt: "" }
                 div { b { "TecnoMusic" } small { "Version {tecno_core::VERSION}" } }
-                div { class: "stats3",
-                    div { b { "{songs}" } small { "songs" } }
-                    div { b { "{saved}" } small { "saved offline" } }
-                    div { b { "{clips}" } small { "clips hidden" } }
-                }
             }
 
             div { class: "group-title", "Sound" }
-            div { class: "group glass",
+            div { class: "group",
                 button { class: "set", onclick: move |_| { let mut sh = app.sheet; sh.set(Some(Sheet::Effects)); },
                     div { b { "Sound effects" } small { "{fx_name}" } }
                     Ico { icon: Icon::Sparkle }
@@ -54,11 +52,26 @@ pub fn Settings() -> Element {
                 }
             }
 
+            div { class: "group-title", "Playback" }
+            div { class: "group",
+                div { class: "set",
+                    div { b { "Even volume" } small { "Quiet and loud songs play at the same level" } }
+                    Switch { on: s.level, label: "Even volume", onchange: move |on| app.update_settings(|x| x.level = on) }
+                }
+                div { class: "set",
+                    div { b { "Skip silence" } small { "Cuts the quiet at the start and end of songs" } }
+                    Switch { on: s.trim, label: "Skip silence", onchange: move |on| app.update_settings(|x| x.trim = on) }
+                }
+                if left > 0 {
+                    div { class: "set", div { b { "Measuring your songs" } small { "{done} of {done + left} done. These two work on measured songs." } } }
+                }
+            }
+
             div { class: "group-title", "Library" }
-            div { class: "group glass",
+            div { class: "group",
                 div { class: "set",
                     div { b { "Scan this phone" }
-                        small { if scanning { "Scanning…" } else { "Finds songs in every folder, hides copies and sound effects" } }
+                        small { if scanning { "Scanning…" } else { "{songs(total as usize)} found. Copies and {clips} short clips are hidden" } }
                     }
                     button { class: "btn ghost press", disabled: scanning, onclick: move |_| rescan(app), "Scan" }
                 }
@@ -84,7 +97,7 @@ pub fn Settings() -> Element {
                     Switch { on: s.show_clips, label: "Show short clips", onchange: move |on| app.update_settings(|x| x.show_clips = on) }
                 }
                 button { class: "set", onclick: move |_| app.push(View::Downloads),
-                    div { b { "Downloads" } small { "{saved} songs saved offline" } }
+                    div { b { "Downloads" } small { "{songs(saved as usize)} saved on this phone" } }
                     Ico { icon: Icon::Download }
                 }
                 div { class: "set",
@@ -94,7 +107,7 @@ pub fn Settings() -> Element {
             }
 
             div { class: "group-title", "Display" }
-            div { class: "group glass",
+            div { class: "group",
                 div { class: "set",
                     div { b { "Reduce effects" } small { "Less blur and motion, for older phones" } }
                     Switch { on: s.reduce_effects || (app.auto_reduce)(), label: "Reduce effects", onchange: move |on| {
@@ -130,7 +143,7 @@ pub fn Settings() -> Element {
             }
 
             div { class: "group-title", "About" }
-            div { class: "group glass",
+            div { class: "group",
                 button { class: "set", onclick: move |_| app.push(View::Stats),
                     div { b { "Your listening" } small { "Minutes, top artists and your sound" } }
                     Ico { icon: Icon::Chart }
@@ -140,7 +153,7 @@ pub fn Settings() -> Element {
                     Ico { icon: Icon::Info }
                 }
             }
-            div { class: "about", "© 2026 Tecnolegend. All rights reserved." }
+            div { class: "about", "© 2026 Tecnolegend. Open source under the MIT licence." }
         }
     }
 }

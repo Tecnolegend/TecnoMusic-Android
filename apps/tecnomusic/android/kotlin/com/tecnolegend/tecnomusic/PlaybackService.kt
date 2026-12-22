@@ -39,6 +39,7 @@ class PlaybackService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var current: NowPlaying? = null
+    private var shown: NowPlaying? = null
     private var art: Pair<String, Bitmap?>? = null
     private var fallback: Bitmap? = null
     private var wasPlaying = false
@@ -136,16 +137,23 @@ class PlaybackService : Service() {
     }
 
     fun apply(np: NowPlaying) {
+        // A position update every few seconds must not resend the cover or
+        // rebuild the notification.
+        val newSong = !np.sameSong(shown)
+        val redraw = newSong || np.playing != shown?.playing
         current = np
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, np.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, np.artist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, np.album)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, np.durationMs)
-                .apply { artwork(np.artPath)?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
-                .build(),
-        )
+        shown = np
+        if (newSong) {
+            session.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, np.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, np.artist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, np.album)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, np.durationMs)
+                    .apply { artwork(np.artPath)?.let { putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) } }
+                    .build(),
+            )
+        }
         session.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
@@ -178,7 +186,9 @@ class PlaybackService : Service() {
             handler.postDelayed(idleStop, IDLE_STOP_MS)
         }
         wasPlaying = np.playing
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+        if (redraw) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+        }
     }
 
     private fun onFocusChange(change: Int) {

@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use tecno_core::player::dsp::{EFFECT_PRESETS, EQ_BANDS, EQ_PRESETS};
 use tecno_core::{Command, Source, Track, background};
 
-use crate::components::{Art, Switch, source_label};
+use crate::components::{Art, Switch, songs, source_label};
 use crate::icons::{Ico, Icon};
 use crate::state::{Dialog, Sheet, View, core, use_app};
 
@@ -18,6 +18,7 @@ pub fn Sheets() -> Element {
                 Sheet::Queue => rsx! { QueueSheet {} },
                 Sheet::Lyrics => rsx! { LyricsSheet {} },
                 Sheet::Track(t) => rsx! { TrackMenu { track: t } },
+                Sheet::Edit(t) => rsx! { EditSheet { track: t } },
                 Sheet::AddToPlaylist(t) => rsx! { AddToPlaylist { track: t } },
                 Sheet::Equalizer => rsx! { EqSheet {} },
                 Sheet::Info(t) => rsx! { InfoSheet { track: t } },
@@ -43,14 +44,18 @@ fn QueueSheet() -> Element {
             div { class: "grab" }
             h5 {
                 span { "Up next" }
-                small { style: "color:var(--text-3);font-size:13px;font-weight:600", "{queue.len()} songs" }
+                if queue.len() > 3 {
+                    button { class: "btn ghost small press", onclick: move |_| {
+                        app.toast(if core().smooth_queue() { "Next songs now flow by tempo and energy" } else { "These songs haven't been measured yet" });
+                    }, Ico { icon: Icon::Wave } "Smooth" }
+                }
                 if queue.len() > 1 {
-                    button { class: "btn ghost press", style: "height:32px;padding:0 14px;font-size:13px", onclick: {
+                    button { class: "btn ghost small press", onclick: {
                         let q = queue.clone();
                         move |_| {
                             let n = core().lib.playlists().len() + 1;
                             let id = core().lib.create_playlist(&format!("Saved queue {n}"));
-                            for t in &q {
+                            for t in q.iter() {
                                 core().lib.add_to_playlist(id, t);
                             }
                             app.refresh_library();
@@ -60,7 +65,7 @@ fn QueueSheet() -> Element {
                 }
             }
             div { class: "body rows",
-                for (i, t) in queue.into_iter().enumerate() {
+                for (i, t) in queue.iter().cloned().enumerate() {
                     div {
                         key: "{t.id}-{i}",
                         class: if Some(i) == cur { "row qrow playing" } else { "row qrow" },
@@ -69,7 +74,7 @@ fn QueueSheet() -> Element {
                         ondragover: move |e| e.prevent_default(),
                         ondrop: move |_| { if let Some(from) = dragging() { core().player.send(Command::Move(from, i)); } dragging.set(None); },
                         onclick: move |_| core().player.send(Command::Jump(i)),
-                        Art { artwork: t.artwork.clone(), hues: t.art_hues }
+                        Art { artwork: t.artwork.clone() }
                         div { class: "meta", b { "{t.title}" } small { span { "{t.artist}" } } }
                         if Some(i) != cur {
                             button { class: "icon-btn press", aria_label: "Move up", onclick: move |e| { e.stop_propagation(); if i > 0 { core().player.send(Command::Move(i, i - 1)); } }, Ico { icon: Icon::Down } }
@@ -106,6 +111,7 @@ fn LyricsSheet() -> Element {
         let ls = lines.clone();
         use_memo(move || tecno_core::lyrics::current(&ls, (app.position)()))
     }();
+    let singing = app.settings.read().effects.karaoke > 0.0;
     let synced = lines.first().map(|l| l.at_ms.is_some()).unwrap_or(false);
     use_effect(use_reactive!(|now| {
         if let Some(i) = now {
@@ -115,9 +121,16 @@ fn LyricsSheet() -> Element {
         }
     }));
     rsx! {
-        div { class: "sheet glass tall",
+        div { class: "sheet glass full",
             div { class: "grab" }
-            h5 { span { "Lyrics" } }
+            h5 { span { "Lyrics" }
+                button { class: if singing { "chip on press" } else { "chip press" }, aria_pressed: "{singing}",
+                    onclick: move |_| {
+                        app.update_settings(|s| s.effects.karaoke = if singing { 0.0 } else { 1.0 });
+                        app.toast(if singing { "Vocals back" } else { "Vocals turned down. Sing!" });
+                    },
+                    Ico { icon: Icon::Mic } "Sing along" }
+            }
             div { class: if synced { "body lyrics" } else { "body lyrics plain" },
                 if lines.is_empty() {
                     div { class: "empty", b { "No lyrics yet" } "We couldn't find lyrics for this song." }
@@ -154,13 +167,13 @@ fn TrackMenu(track: Track) -> Element {
         t.clone(),
         t.clone(),
     );
-    let (r, info, hide) = (t.clone(), t.clone(), t.clone());
+    let (r, info, hide, edit) = (t.clone(), t.clone(), t.clone(), t.clone());
     let in_library = t.source != Source::Online;
     rsx! {
         div { class: "sheet glass",
             div { class: "grab" }
             div { class: "menu-head",
-                Art { artwork: t.artwork.clone(), hues: t.art_hues }
+                Art { artwork: t.artwork.clone() }
                 div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
             }
             div { class: "body",
@@ -174,8 +187,8 @@ fn TrackMenu(track: Track) -> Element {
                     Ico { icon: Icon::Next } "Play next" }
                 button { class: "menu-item", onclick: move |_| { core().player.send(Command::Enqueue(core().playable(&b).unwrap_or(b.clone()))); close(); app.toast("Added to queue"); },
                     Ico { icon: Icon::Queue } "Add to queue" }
-                button { class: "menu-item", onclick: move |_| { let on = core().toggle_favourite(&c); app.refresh_library(); close(); app.toast(if on { "Added to Favourites" } else { "Removed from Favourites" }); },
-                    Ico { icon: if fav { Icon::HeartFill } else { Icon::Heart } } if fav { "Remove from Favourites" } else { "Add to Favourites" } }
+                button { class: "menu-item", onclick: move |_| { app.toggle_like(&c); close(); },
+                    Ico { icon: if fav { Icon::HeartFill } else { Icon::Heart } } if fav { "Unlike" } else { "Like" } }
                 button { class: "menu-item", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::AddToPlaylist(d.clone()))); },
                     Ico { icon: Icon::Plus } "Add to playlist" }
                 if can_download && !offline {
@@ -196,6 +209,10 @@ fn TrackMenu(track: Track) -> Element {
                 }
                 button { class: "menu-item", onclick: move |_| { let mut s = app.sheet; s.set(Some(Sheet::Info(info.clone()))); },
                     Ico { icon: Icon::Info } "Song info" }
+                if in_library {
+                    button { class: "menu-item", onclick: move |_| app.open_sheet(Sheet::Edit(edit.clone())),
+                        Ico { icon: Icon::Pen } "Edit names" }
+                }
                 if !in_library {
                     button { class: "menu-item", onclick: move |_| { core().hide(&hide); close(); app.toast("Got it: fewer songs like this"); },
                         Ico { icon: Icon::Ban } "Not interested" }
@@ -204,6 +221,40 @@ fn TrackMenu(track: Track) -> Element {
                     button { class: "menu-item danger", onclick: move |_| { core().delete_download(&h); app.refresh_library(); close(); app.toast("Download removed"); },
                         Ico { icon: Icon::Trash } "Remove download" }
                 }
+            }
+        }
+    }
+}
+
+/// Corrects a song's title, artist and album in the library. The file itself
+/// is left alone.
+#[component]
+fn EditSheet(track: Track) -> Element {
+    let app = use_app();
+    let mut title = use_signal(|| track.title.clone());
+    let mut artist = use_signal(|| track.artist.clone());
+    let mut album = use_signal(|| track.album.clone());
+    let id = track.id.clone();
+    let save = move |_| {
+        let (t, a) = (title().trim().to_string(), artist().trim().to_string());
+        if t.is_empty() || a.is_empty() {
+            app.toast("A song needs a title and an artist");
+            return;
+        }
+        core().lib.edit_track(&id, &t, &a, album().trim());
+        app.refresh_library();
+        app.close_sheet();
+        app.toast("Names saved");
+    };
+    rsx! {
+        div { class: "sheet glass",
+            div { class: "grab" }
+            h5 { span { "Edit names" } }
+            div { class: "body form",
+                label { "Title" input { value: "{title}", oninput: move |e| title.set(e.value()) } }
+                label { "Artist" input { value: "{artist}", oninput: move |e| artist.set(e.value()) } }
+                label { "Album" input { value: "{album}", oninput: move |e| album.set(e.value()) } }
+                button { class: "btn primary press", onclick: save, "Save names" }
             }
         }
     }
@@ -229,7 +280,7 @@ fn AddToPlaylist(track: Track) -> Element {
                             let mut s = app.sheet; s.set(None);
                             app.toast(format!("Added to {name}"));
                         } },
-                        Ico { icon: Icon::Queue } "{p.name}" small { "{p.count} songs" } }
+                        Ico { icon: Icon::Queue } "{p.name}" small { "{songs(p.count as usize)}" } }
                 }
             }
         }
@@ -319,7 +370,7 @@ fn EqSheet() -> Element {
                     }
                 }
                 div { class: "set",
-                    div { b { "Preamp" } small { "{eq.preamp} dB · lower it if boosted bands distort" } }
+                    div { b { "Preamp" } small { "{eq.preamp} dB. Lower it if boosted bands distort" } }
                     input { r#type: "range", min: "-12", max: "0", step: "0.5", value: "{eq.preamp}",
                         oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.eq.preamp = v); } }
                 }
@@ -337,17 +388,22 @@ fn InfoSheet(track: Track) -> Element {
         .as_deref()
         .and_then(tecno_core::providers::licence_label);
     let catalogue = t.provider.map(|p| p.label());
+    let sound = core().lib.analysis(&t.id);
     rsx! {
         div { class: "sheet glass",
             div { class: "grab" }
             div { class: "menu-head",
-                Art { artwork: t.artwork.clone(), hues: t.art_hues }
+                Art { artwork: t.artwork.clone() }
                 div { style: "min-width:0", b { "{t.title}" } small { "{t.artist}" } }
             }
             div { class: "body info",
                 if !t.album.is_empty() { div { class: "kv", span { "Album" } b { "{t.album}" } } }
                 if t.duration_ms > 0 { div { class: "kv", span { "Length" } b { "{t.duration_label()}" } } }
                 if let Some(y) = t.year { div { class: "kv", span { "Year" } b { "{y}" } } }
+                if let Some(a) = &sound {
+                    if a.bpm > 0.0 { div { class: "kv", span { "Tempo" } b { "{a.bpm.round()} BPM" } } }
+                    div { class: "kv", span { "Energy" } b { "{(a.energy * 100.0).round()}%" } }
+                }
                 if !tags.is_empty() { div { class: "kv", span { "Style" } b { "{tags.iter().take(4).cloned().collect::<Vec<_>>().join(\", \")}" } } }
                 div { class: "kv", span { "Source" } b { "{source_label(&t)}" } }
                 if let Some(l) = licence { div { class: "kv", span { "Licence" } b { "{l}" } } }
@@ -431,7 +487,12 @@ fn EffectsSheet() -> Element {
                     input { r#type: "range", min: "0", max: "100", step: "1", value: "{(fx.bass * 100.0).round()}", aria_label: "Bass boost",
                         oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.bass = v / 100.0); } }
                 }
-                button { class: "set", style: "width:100%;text-align:left", onclick: move |_| { let mut sh = app.sheet; sh.set(Some(Sheet::Equalizer)); },
+                div { class: "set",
+                    div { b { "Sing along" } small { "Vocals turned down {(fx.karaoke * 100.0).round()}%" } }
+                    input { r#type: "range", min: "0", max: "100", step: "1", value: "{(fx.karaoke * 100.0).round()}", aria_label: "Sing along",
+                        oninput: move |e| { let v: f32 = e.value().parse().unwrap_or(0.0); app.update_settings(|s| s.effects.karaoke = v / 100.0); } }
+                }
+                button { class: "set", onclick: move |_| app.open_sheet(Sheet::Equalizer),
                     div { b { "Equalizer" } small { if app.settings.read().eq.enabled { "On" } else { "Off" } } }
                     Ico { icon: Icon::Eq }
                 }
@@ -454,6 +515,9 @@ fn fx_label(fx: tecno_core::player::dsp::Effects) -> String {
     }
     if fx.bass > 0.0 {
         parts.push("bass".to_string());
+    }
+    if fx.karaoke > 0.0 {
+        parts.push("vocals down".to_string());
     }
     if parts.is_empty() {
         "As recorded".into()

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
 use crate::queue::{Queue, Repeat};
-use dsp::{BassBoost, Effects, EqSettings, Equalizer, Reverb, Spatial, crossfade_gains};
+use dsp::{BassBoost, Effects, EqSettings, Equalizer, Karaoke, Reverb, Spatial, crossfade_gains};
 use output::{Output, Shared};
 use source::TrackSource;
 
@@ -46,6 +46,18 @@ pub enum PlayState {
     Playing,
     Paused,
 }
+
+/// What the analysis of a song means for playback.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cue {
+    /// Levelling gain.
+    pub gain: f32,
+    /// Audible part of the song.
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+type CueLookup = Box<dyn Fn(&str) -> Option<Cue> + Send + Sync>;
 
 #[derive(Debug)]
 pub enum Command {
@@ -73,6 +85,14 @@ pub enum Command {
     Crossfade(u32),
     Gapless(bool),
     Effects(Effects),
+    /// Play every song at about the same loudness.
+    Level(bool),
+    /// Skip silence at the start and end of songs.
+    Trim(bool),
+    /// Repeat a part of the current song (start, end in ms), or stop repeating.
+    Loop(Option<(u64, u64)>),
+    /// New order for the tracks after the current one (see `Queue::reorder_upcoming`).
+    ReorderUpcoming(Vec<usize>),
     Stop,
     Shutdown,
 }
@@ -96,6 +116,8 @@ pub struct Status {
     pub gapless: bool,
     pub eq: EqSettings,
     pub effects: Effects,
+    /// Part of the song being repeated (ms).
+    pub ab: Option<(u64, u64)>,
     /// Last error (track failed to open, etc.) with a sequence number for toasts.
     pub error: Option<String>,
     pub error_seq: u64,
@@ -111,7 +133,8 @@ pub struct Player {
     tx: Sender<Command>,
     shared: Arc<Shared>,
     status: Arc<Mutex<Status>>,
-    queue: Arc<Mutex<Vec<Track>>>,
+    queue: Arc<Mutex<Arc<Vec<Track>>>>,
+    cues: Arc<std::sync::OnceLock<CueLookup>>,
 }
 
 impl Player {
@@ -123,18 +146,32 @@ impl Player {
             gapless: true,
             ..Default::default()
         }));
-        let queue = Arc::new(Mutex::new(Vec::new()));
+        let queue = Arc::new(Mutex::new(Arc::new(Vec::new())));
+        let cues = Arc::new(std::sync::OnceLock::new());
         let (s2, st2, q2) = (Arc::clone(&shared), Arc::clone(&status), Arc::clone(&queue));
+        let c2 = Arc::clone(&cues);
         std::thread::Builder::new()
             .name("tm-decode".into())
-            .spawn(move || Engine::new(rx, s2, st2, q2).run())
+            .spawn(move || Engine::new(rx, s2, st2, q2, c2).run())
             .expect("spawn decode thread");
         Player {
             tx,
             shared,
             status,
             queue,
+            cues,
         }
+    }
+
+    /// Where the engine looks up levelling and trimming for a track id.
+    pub fn set_cues(&self, f: impl Fn(&str) -> Option<Cue> + Send + Sync + 'static) {
+        let _ = self.cues.set(Box::new(f));
+    }
+
+    /// Waveform heard so far of a streamed song (empty when it isn't `id`).
+    pub fn live_wave(&self, id: &str) -> Vec<u8> {
+        let w = self.shared.live_wave.lock();
+        if w.0 == id { w.1.clone() } else { Vec::new() }
     }
 
     pub fn send(&self, cmd: Command) {
@@ -161,8 +198,8 @@ impl Player {
     }
 
     /// Tracks in play order (snapshot taken when `queue_version` changed).
-    pub fn queue(&self) -> Vec<Track> {
-        self.queue.lock().clone()
+    pub fn queue(&self) -> Arc<Vec<Track>> {
+        Arc::clone(&self.queue.lock())
     }
 
     /// 0..=1 slider value; mapped to a perceptual (squared) gain.
@@ -183,16 +220,47 @@ struct Active {
     frames: u64,
     /// Playback speed this source was opened with (1000 = normal).
     speed: u32,
+    gain: f32,
+    /// Stop here instead of at the end of the file (trailing silence).
+    end_ms: Option<u64>,
 }
 
 impl Active {
+    fn end(&self) -> u64 {
+        match self.end_ms {
+            Some(e) => e.min(self.src.duration_ms),
+            None => self.src.duration_ms,
+        }
+    }
+
+    /// Reads up to `frames` output frames, levelled, stopping where the song's
+    /// sound ends. Fewer than asked means the song is over.
+    fn read(&mut self, out: &mut Vec<f32>, frames: usize, rate: u32) -> usize {
+        let want = match self.end_ms {
+            Some(_) => {
+                let left = self.remaining_ms(rate) * rate as u64 / self.speed.max(1) as u64;
+                frames.min(left as usize)
+            }
+            None => frames,
+        };
+        let from = out.len();
+        let got = self.src.read(out, want);
+        if self.gain != 1.0 {
+            for s in &mut out[from..] {
+                *s *= self.gain;
+            }
+        }
+        self.frames += got as u64;
+        got
+    }
+
     /// Position in the song (not wall-clock time).
     fn position_ms(&self, rate: u32) -> u64 {
         self.frames * self.speed as u64 / rate as u64
     }
 
     fn remaining_ms(&self, rate: u32) -> u64 {
-        self.src.duration_ms.saturating_sub(self.position_ms(rate))
+        self.end().saturating_sub(self.position_ms(rate))
     }
 }
 
@@ -208,7 +276,12 @@ struct Engine {
     rx: Receiver<Command>,
     shared: Arc<Shared>,
     status: Arc<Mutex<Status>>,
-    queue_out: Arc<Mutex<Vec<Track>>>,
+    queue_out: Arc<Mutex<Arc<Vec<Track>>>>,
+    cues: Arc<std::sync::OnceLock<CueLookup>>,
+    level: bool,
+    trim: bool,
+    /// Repeating part of one song: (track id, start, end).
+    ab: Option<(String, u64, u64)>,
     queue: Queue,
     queue_version: u64,
     out: Output,
@@ -227,6 +300,7 @@ struct Engine {
     reverb: Reverb,
     bass: BassBoost,
     spatial: Spatial,
+    karaoke: Karaoke,
     effects: Effects,
     state: PlayState,
     ending: bool,
@@ -245,18 +319,24 @@ impl Engine {
         rx: Receiver<Command>,
         shared: Arc<Shared>,
         status: Arc<Mutex<Status>>,
-        queue_out: Arc<Mutex<Vec<Track>>>,
+        queue_out: Arc<Mutex<Arc<Vec<Track>>>>,
+        cues: Arc<std::sync::OnceLock<CueLookup>>,
     ) -> Self {
         let (out, ring) = Output::open(Arc::clone(&shared));
         let eq = Equalizer::new(out.rate, out.channels);
         let reverb = Reverb::new(out.rate, out.channels);
         let bass = BassBoost::new(out.rate, out.channels);
         let spatial = Spatial::new(out.rate);
+        let karaoke = Karaoke::new(out.rate);
         Engine {
             rx,
             shared,
             status,
             queue_out,
+            cues,
+            level: false,
+            trim: false,
+            ab: None,
             queue: Queue::new(),
             queue_version: 0,
             ring,
@@ -272,6 +352,7 @@ impl Engine {
             reverb,
             bass,
             spatial,
+            karaoke,
             effects: Effects::default(),
             state: PlayState::Stopped,
             ending: false,
@@ -292,8 +373,11 @@ impl Engine {
             let busy = self.wants_data() && self.ring.slots() >= CHUNK_FRAMES * self.out.channels;
             let timeout = if busy {
                 Duration::ZERO
+            } else if self.state == PlayState::Playing {
+                Duration::from_millis(20)
             } else {
-                Duration::from_millis(15)
+                // Nothing moves while paused; commands wake the thread at once.
+                Duration::from_millis(1000)
             };
             match self.rx.recv_timeout(timeout) {
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
@@ -332,7 +416,7 @@ impl Engine {
 
     fn queue_changed(&mut self) {
         self.queue_version += 1;
-        *self.queue_out.lock() = self.queue.ordered();
+        *self.queue_out.lock() = Arc::new(self.queue.ordered());
         // A pre-opened next track may no longer be next.
         let want = self.queue.peek_next().map(|t| t.id.clone());
         if self
@@ -441,6 +525,7 @@ impl Engine {
                 self.reverb.set_mix(fx.reverb);
                 self.bass.set(fx.bass);
                 self.spatial.set(fx.spatial);
+                self.karaoke.set(fx.karaoke);
                 // A new speed needs a new resampler: reopen where the listener is.
                 if respeed && self.cur.is_some() {
                     let (pos, _) = self.heard();
@@ -450,6 +535,19 @@ impl Engine {
                 } else {
                     self.publish();
                 }
+            }
+            Command::Level(on) => self.level = on,
+            Command::Trim(on) => self.trim = on,
+            Command::Loop(ab) => {
+                self.ab = match (ab, self.current_segment()) {
+                    (Some((a, b)), Some(s)) if b > a + 500 => Some((s.track.id.clone(), a, b)),
+                    _ => None,
+                }
+            }
+            Command::ReorderUpcoming(perm) => {
+                self.sync_queue_to_heard();
+                self.queue.reorder_upcoming(&perm);
+                self.queue_changed();
             }
             Command::Stop => self.stop(),
             Command::Shutdown => {}
@@ -523,13 +621,30 @@ impl Engine {
         match opened {
             Ok(src) => {
                 self.failures = 0;
-                Some(Active {
+                let cue = (self.level || self.trim)
+                    .then(|| self.cues.get().and_then(|f| f(&track.id)))
+                    .flatten();
+                let mut a = Active {
                     src,
                     track: track.clone(),
                     qpos,
                     frames: 0,
                     speed,
-                })
+                    gain: cue.filter(|_| self.level).map_or(1.0, |c| c.gain),
+                    end_ms: None,
+                };
+                if let Some(c) = cue.filter(|_| self.trim) {
+                    // Leave a natural tail; ignore gaps too short to notice.
+                    let end = c.end_ms + 250;
+                    if end + 400 < a.src.duration_ms {
+                        a.end_ms = Some(end);
+                    }
+                    if c.start_ms > 400 {
+                        let at = a.src.seek(c.start_ms - 80);
+                        a.frames = at * self.out.rate as u64 / speed.max(1) as u64;
+                    }
+                }
+                Some(a)
             }
             Err(e) => {
                 self.failures += 1;
@@ -565,7 +680,7 @@ impl Engine {
             };
             let qpos = self.queue.current_pos().unwrap_or(0);
             if let Some(mut a) = self.open(&track, qpos) {
-                let mut offset = 0;
+                let mut offset = a.position_ms(self.rate());
                 if position_ms > 0 {
                     offset = a.src.seek(position_ms);
                     a.frames = offset * self.rate() as u64 / a.speed.max(1) as u64;
@@ -660,19 +775,27 @@ impl Engine {
                     start: self.written,
                     track: n.track.clone(),
                     qpos: n.qpos,
-                    offset_ms: 0,
+                    offset_ms: n.position_ms(rate),
                 });
             }
         }
 
-        let got = cur.src.read(&mut self.buf, CHUNK_FRAMES);
-        cur.frames += got as u64;
+        let got = cur.read(&mut self.buf, CHUNK_FRAMES, rate);
+        if got > 0 && cur.track.is_remote() && cur.src.duration_ms > 0 {
+            let at = cur.position_ms(rate) as f32 / cur.src.duration_ms as f32;
+            let mut w = self.shared.live_wave.lock();
+            if w.0 != cur.track.id {
+                *w = (cur.track.id.clone(), vec![0; crate::analysis::WAVE]);
+            }
+            let rms = (self.buf.iter().map(|s| s * s).sum::<f32>() / self.buf.len() as f32).sqrt();
+            let i = ((at * w.1.len() as f32) as usize).min(w.1.len() - 1);
+            w.1[i] = w.1[i].max(((rms * 2.4).min(1.0).powf(0.85) * 255.0) as u8);
+        }
 
         if let (Some(xf), Some(next)) = (self.xf_pos, self.next.as_mut()) {
             // Mix the incoming track under the outgoing one.
             self.buf_next.clear();
-            let n = next.src.read(&mut self.buf_next, CHUNK_FRAMES);
-            next.frames += n as u64;
+            let n = next.read(&mut self.buf_next, CHUNK_FRAMES, rate);
             let frames = got.max(n);
             self.buf.resize(frames * ch, 0.0);
             self.buf_next.resize(frames * ch, 0.0);
@@ -720,14 +843,13 @@ impl Engine {
             match following {
                 Some(mut n) => {
                     let want = CHUNK_FRAMES - produced;
-                    let more = n.src.read(&mut self.buf, want);
-                    n.frames += more as u64;
                     self.segments.push_back(Segment {
                         start: ended_at,
                         track: n.track.clone(),
                         qpos: n.qpos,
-                        offset_ms: 0,
+                        offset_ms: n.position_ms(rate),
                     });
+                    n.read(&mut self.buf, want, rate);
                     self.cur = Some(n);
                 }
                 None => {
@@ -748,6 +870,7 @@ impl Engine {
             let bands = spectrum::analyze(&self.buf, self.out.channels, self.out.rate);
             self.shared.spectrum.push(self.written, bands);
         }
+        self.karaoke.process(&mut self.buf, self.out.channels);
         self.eq.process(&mut self.buf);
         self.bass.process(&mut self.buf);
         self.reverb.process(&mut self.buf);
@@ -806,6 +929,18 @@ impl Engine {
         while self.segments.len() > 1 && self.segments[1].start <= consumed {
             self.segments.pop_front();
         }
+        if self.state == PlayState::Playing
+            && let Some((id, a, b)) = &self.ab
+        {
+            let (a, b) = (*a, *b);
+            if self.current_segment().map(|s| &s.track.id) != Some(id) {
+                self.ab = None;
+            } else if self.heard().0 >= b {
+                self.sync_queue_to_heard();
+                self.load_current(a, true);
+                return;
+            }
+        }
         // Queue finished and the last samples have been heard.
         if self.ending && consumed >= self.written && self.state == PlayState::Playing {
             self.state = PlayState::Paused;
@@ -822,17 +957,17 @@ impl Engine {
     fn publish(&mut self) {
         let (pos, _) = self.heard();
         let seg = self.current_segment();
-        let track = seg
-            .map(|s| s.track.clone())
-            .or_else(|| self.queue.current().cloned());
+        let track = seg.map(|s| &s.track).or_else(|| self.queue.current());
         let qpos = seg.map(|s| s.qpos).or(self.queue.current_pos());
-        if let Some(t) = &track {
-            let key = (t.id.clone(), qpos.unwrap_or(0));
-            if self.state == PlayState::Playing && self.last_heard.as_ref() != Some(&key) {
-                self.last_heard = Some(key);
-                self.started_seq += 1;
-            }
+        let mut started = None;
+        let q = qpos.unwrap_or(0);
+        if let Some(t) = track
+            && self.state == PlayState::Playing
+            && !matches!(&self.last_heard, Some((id, p)) if *id == t.id && *p == q)
+        {
+            started = Some((t.id.clone(), q));
         }
+        let started_seq = self.started_seq + started.is_some() as u64;
         let duration_ms = match (&self.cur, &track) {
             (Some(c), Some(t)) if c.track.id == t.id => c.src.duration_ms,
             (_, Some(t)) => t.duration_ms as u64,
@@ -846,7 +981,11 @@ impl Engine {
             pos.min(duration_ms.max(pos))
         };
         s.duration_ms = duration_ms;
-        s.track = track;
+        // This runs many times a second: only copy the track when it changes.
+        if s.track.as_ref() != track {
+            s.track = track.cloned();
+        }
+        s.ab = self.ab.as_ref().map(|(_, a, b)| (*a, *b));
         s.queue_pos = qpos;
         s.queue_len = self.queue.len();
         s.queue_version = self.queue_version;
@@ -858,12 +997,19 @@ impl Engine {
         if &s.eq != self.eq.settings() {
             s.eq = self.eq.settings().clone();
         }
-        s.error = self.error.clone();
-        s.error_seq = self.error_seq;
-        s.started_seq = self.started_seq;
+        if s.error_seq != self.error_seq {
+            s.error = self.error.clone();
+            s.error_seq = self.error_seq;
+        }
+        s.started_seq = started_seq;
         if s.output.is_empty() {
             s.output = self.out.description.clone();
         }
         s.underruns = self.shared.underruns.load(Ordering::Relaxed);
+        drop(s);
+        if started.is_some() {
+            self.last_heard = started;
+            self.started_seq = started_seq;
+        }
     }
 }

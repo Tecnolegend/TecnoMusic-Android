@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use tecno_core::providers::{self, GENRES};
 use tecno_core::{Track, background};
 
-use crate::components::{Art, Empty, TrackList};
+use crate::components::{Art, CARD, Empty, TrackList};
 use crate::icons::{Ico, Icon};
 use crate::screens::home::open_genre;
 use crate::state::{Sheet, core, use_app};
@@ -119,13 +119,12 @@ pub fn Search() -> Element {
     let in_lib = use_memo(move || local.read().clone());
     let live = use_memo(move || stations.read().clone());
     rsx! {
-        div { class: "hdr", h2 { "Search" } }
         label { class: "search",
             Ico { icon: Icon::Search }
             input {
                 id: "tm-q",
                 r#type: "search",
-                placeholder: "What do you want to listen to?",
+                placeholder: "Songs, artists, stations",
                 enterkeyhint: "search",
                 autocomplete: "off",
                 spellcheck: "false",
@@ -239,12 +238,12 @@ fn TopResult(track: Track) -> Element {
     let t = track.clone();
     let t2 = track.clone();
     rsx! {
-        div { class: "top-result glass-thin press", role: "button",
+        div { class: "top-result press", role: "button",
             onclick: move |_| app.play(std::slice::from_ref(&t), 0),
-            Art { artwork: track.artwork.clone(), hues: track.art_hues }
+            Art { artwork: track.artwork.clone(), size: CARD }
             div { class: "meta",
                 b { "{track.title}" }
-                small { "Song · {track.artist}" }
+                small { "{track.artist}" }
             }
             button { class: "fab press", aria_label: "Play with radio",
                 onclick: move |e| { e.stop_propagation(); app.start_radio(t2.clone()); },

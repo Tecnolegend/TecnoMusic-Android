@@ -41,11 +41,31 @@ pub enum Icon {
     Info,
     Ban,
     Chart,
+    Mark,
+    MarkFill,
+    Loop,
+    Dots,
+    Mic,
+    Wave,
+    Pen,
 }
 
 impl Icon {
     fn body(self) -> &'static str {
         match self {
+            Icon::Mark => r#"<path d="M7 4.5h10v15l-5-3.8-5 3.8z"/>"#,
+            Icon::MarkFill => r#"<path fill="currentColor" d="M7 4.5h10v15l-5-3.8-5 3.8z"/>"#,
+            Icon::Loop => {
+                r#"<path d="M5 5v14M19 5v14M9 12h6M12.5 9.5 15 12l-2.5 2.5M11.5 14.5 9 12l2.5-2.5"/>"#
+            }
+            Icon::Dots => {
+                r#"<g fill="currentColor" stroke="none"><circle cx="6" cy="17" r="1.8"/><circle cx="10.5" cy="11.5" r="2.4"/><circle cx="17.5" cy="7" r="2.8"/><circle cx="17" cy="16" r="1.6"/><circle cx="6" cy="6.5" r="1.4"/></g>"#
+            }
+            Icon::Mic => {
+                r#"<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>"#
+            }
+            Icon::Wave => r#"<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"/>"#,
+            Icon::Pen => r#"<path d="m5 19 .8-3.8L16.2 4.8l3 3L8.8 18.2zM14 7l3 3"/>"#,
             Icon::Home => {
                 r#"<path d="M4 10.4 12 4l8 6.4V19a1.5 1.5 0 0 1-1.5 1.5H15v-5.5H9v5.5H5.5A1.5 1.5 0 0 1 4 19z"/>"#
             }

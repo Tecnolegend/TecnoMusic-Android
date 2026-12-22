@@ -1,6 +1,49 @@
 # TecnoMusic (Android + shared engine): progress
 
-## Status: Android v0.5.0
+## Status: Android v0.6.0
+
+### v0.6.0: the app listens to your songs, new design, much less memory
+
+Every on-device song is measured once in the background (tempo, energy, loudness, silence at both
+ends, a 160-point waveform; `analysis.rs`, no network). The current song goes first and the worker
+rests half of the time. These build on it:
+- **Flow** (top of Home): drag along the wave from Calm to Intense and press Play; the queue starts
+  at that energy and moves smoothly from song to song.
+- **Sound map**: every measured song as a dot, slow to fast and calm to intense. Tap one to start
+  there, or draw a line to queue the songs it crosses.
+- **Waveform seek bar**; streams draw theirs while they are heard.
+- **Smooth** in the queue reorders what is coming by tempo and energy.
+- **Smart lists**: On repeat, Calm, Intense, Running, Newest, Unplayed, Forgotten.
+- **Even volume** and **Skip silence** (Settings, Playback; off by default).
+
+Also new: **Repeat a part**, **Bookmarks** on moments of a song, **Sing along** (turns down
+centred vocals), **Edit names** (library only, files are not changed), A-Z strip on long lists,
+listening streak and hours of the day in stats, **home-screen widget** (Android).
+
+Design: true black, red only for what plays or can be pressed, one variable typeface (Archivo, wide
+for names) instead of five Inter files (570 KB to 176 KB), full-bleed cover in the player, one
+stylesheet written from scratch instead of layered overrides (`theme.css` tokens, `app.css`).
+
+Performance, measured on the Linux desktop build with software rendering and 160 songs (not a
+phone; PSS of app + WebView):
+
+| | 0.5.0 | 0.6.0 |
+|---|---|---|
+| Home, idle | 566 MB | 453 MB |
+| Library after scrolling | 981 MB | 539 MB |
+| Playing, in the library | 1033 MB, 166 % CPU | 476-557 MB, 90 % CPU |
+
+- Rows and cards load covers at the size they are shown (144 / 360 px, made once, cached).
+- A closed player ignores the clock; progress lines move only when a pixel would change; the
+  visualizer and frame meter loops stop when there is nothing to show; polling slows to 1 s when
+  the app is not visible.
+- Library tabs load only when opened; the queue is shared instead of copied.
+- Android: the cover and notification are no longer resent every 5 s, only when they change.
+- First run after installing measures the library, which uses about half a CPU core until done
+  (roughly 40 ms per one-minute song on the build machine).
+
+Not verified on a phone: the widget and the notification change are compiled, not run (there is no
+emulator in the build environment).
 
 ### v0.5.0: smooth, natural motion and new features
 
@@ -56,8 +99,6 @@ Changes:
 - New: **8D audio** and **Bass boost** (also as presets), **Moods** (Chill, Focus, Workout,
   Party, Late night, Sad, Sleep, Gaming) on Home and Search, **Car mode** (huge controls).
 - Not added: YouTube Music / ytmusicapi (unofficial API and stream extraction).
-
-### v0.3.0: live radio, inside the app
 
 ### v0.3.0: live radio, inside the app
 

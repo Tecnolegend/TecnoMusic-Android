@@ -26,7 +26,7 @@ report (`cargo about`) and a `cargo deny` licence gate are planned.
 | walkdir | 2.5.1 | Unlicense OR MIT | Folder scanning |
 | [tracing](https://github.com/tokio-rs/tracing) (+ tracing-subscriber in the CLI) | 0.1 / 0.3 | MIT | Logging |
 | AndroidX appcompat, core, activity, webkit | 1.7.1 / 1.16.0 / 1.10.1 / 1.13.0 | Apache-2.0 | Android shell (Kotlin) |
-| [Inter](https://github.com/rsms/inter) font | 4.1 | SIL OFL 1.1 (`crates/tecno-ui/assets/Inter-LICENSE.txt`) | UI typeface, bundled (no network fetch) |
+| [Archivo](https://github.com/Omnibus-Type/Archivo) variable font (Latin, Latin Extended) | 5.3.1 (Fontsource build) | SIL OFL 1.1 (`crates/tecno-ui/assets/Archivo-LICENSE.txt`) | UI typeface, bundled (no network fetch) |
 
 Music from Jamendo, Audius and the Internet Archive is shown with its artist and licence
 (in each song's info sheet and on the in-app "Licences and credits" page); downloads are

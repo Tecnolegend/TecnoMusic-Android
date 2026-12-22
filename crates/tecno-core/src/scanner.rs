@@ -433,6 +433,30 @@ pub fn save_artwork(bytes: &[u8], file: &Path) -> bool {
     thumb.write_with_encoder(enc).is_ok()
 }
 
+/// A small copy of a cached cover, made on first use. A row shows 48 px: giving
+/// the page the full cover there costs over ten times the memory.
+pub fn thumbnail(cover: &Path, size: u32) -> Option<std::path::PathBuf> {
+    let name = cover.file_name()?.to_str()?;
+    let file = cover.with_file_name(format!("t{size}-{name}"));
+    if file.exists() {
+        return Some(file);
+    }
+    let img = image::load_from_memory(&std::fs::read(cover).ok()?).ok()?;
+    if img.width().max(img.height()) <= size {
+        return Some(cover.to_path_buf());
+    }
+    // Written aside and renamed, so a half-written file is never served.
+    let part = file.with_extension(format!("{:?}.part", std::thread::current().id()));
+    let mut out = std::fs::File::create(&part).ok()?;
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    img.thumbnail(size, size)
+        .to_rgb8()
+        .write_with_encoder(enc)
+        .ok()?;
+    std::fs::rename(&part, &file).ok()?;
+    Some(file)
+}
+
 /// Lyrics for a local file: an `.lrc` next to it, else embedded lyrics.
 pub fn lyrics_for(path: &Path) -> Option<String> {
     let lrc = path.with_extension("lrc");
@@ -449,6 +473,26 @@ pub fn lyrics_for(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makes_small_covers_once_and_never_enlarges() {
+        let dir = tempfile::tempdir().unwrap();
+        let cover = dir.path().join("c.jpg");
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(600, 600, image::Rgb([200, 20, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(save_artwork(&png, &cover));
+        let small = thumbnail(&cover, 144).unwrap();
+        let size = |p: &Path| {
+            image::load_from_memory(&std::fs::read(p).unwrap())
+                .unwrap()
+                .width()
+        };
+        assert_eq!((size(&cover), size(&small)), (512, 144));
+        assert_eq!(thumbnail(&cover, 144), Some(small));
+        assert_eq!(thumbnail(&cover, 900), Some(cover));
+    }
 
     #[test]
     fn parses_downloader_file_names() {

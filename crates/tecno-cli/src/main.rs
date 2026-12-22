@@ -3,6 +3,7 @@
 //! ```text
 //! tecno-cli play <file|url>...       play through the default device (gapless)
 //! tecno-cli scan <folder>            index a folder into a temporary library
+//! tecno-cli measure <file>...        tempo, energy and loudness of songs
 //! tecno-cli search <provider> <q>    query jamendo | audius | archive
 //! tecno-cli trending <provider>
 //! tecno-cli offline-check            prove Offline mode refuses requests
@@ -42,6 +43,22 @@ fn main() -> anyhow::Result<()> {
                     t.title,
                     t.artist,
                     t.album
+                );
+            }
+            Ok(())
+        }
+        Some("measure") => {
+            for f in &args[1..] {
+                let from = std::time::Instant::now();
+                let a = tecno_core::analysis::analyze(&Track::new(f, f, f))?;
+                println!(
+                    "{:>5.1} BPM  energy {:.2}  {:>5.1} dB  {}..{} ms  {f} ({} ms)",
+                    a.bpm,
+                    a.energy,
+                    a.loudness,
+                    a.start_ms,
+                    a.end_ms,
+                    from.elapsed().as_millis()
                 );
             }
             Ok(())

@@ -83,6 +83,10 @@ pub enum View {
     Browse(String, BrowseKind),
     /// A generated mix: title, subtitle, songs.
     Mix(String, String, Vec<Track>),
+    /// A playlist that fills itself.
+    Smart(tecno_core::library::Smart),
+    /// The library as a map of tempo and energy.
+    Map,
     Downloads,
     Stats,
     Credits,
@@ -95,6 +99,7 @@ pub enum Sheet {
     Lyrics,
     Track(Track),
     AddToPlaylist(Track),
+    Edit(Track),
     Equalizer,
     Info(Track),
     Sleep,
@@ -131,7 +136,11 @@ pub struct AppState {
     pub sleep_left: Signal<Option<u64>>,
     /// Connectivity, as reported by the platform (no manual switch).
     pub online: Signal<bool>,
-    pub queue: Signal<Vec<Track>>,
+    pub queue: Signal<Arc<Vec<Track>>>,
+    /// Bumps when another song's sound has been measured.
+    pub sound_version: Signal<u64>,
+    /// Start of the part to repeat, once it is set and until the end is.
+    pub loop_from: Signal<Option<(String, u64)>>,
     pub settings: Signal<Settings>,
     pub toast: Signal<Option<(String, u64)>>,
     /// Bumps whenever library data may have changed.
@@ -166,6 +175,8 @@ impl AppState {
             online: Signal::new(!core.is_offline()),
             sleep_left: Signal::new(None),
             queue: Signal::new(core.player.queue()),
+            sound_version: Signal::new(0),
+            loop_from: Signal::new(None),
             settings: Signal::new(core.settings()),
             toast: Signal::new(None),
             lib_version: Signal::new(0),
@@ -207,6 +218,25 @@ impl AppState {
         true
     }
 
+    pub fn open_sheet(mut self, s: Sheet) {
+        self.sheet.set(Some(s));
+    }
+
+    pub fn close_sheet(mut self) {
+        self.sheet.set(None);
+    }
+
+    pub fn toggle_like(self, t: &Track) {
+        let on = core().toggle_favourite(t);
+        platform().haptic();
+        self.refresh_library();
+        self.toast(if on {
+            "Added to Liked songs"
+        } else {
+            "Removed from Liked songs"
+        });
+    }
+
     pub fn update_settings(mut self, f: impl FnOnce(&mut Settings)) {
         core().update_settings(f);
         self.settings.set(core().settings());
@@ -217,14 +247,8 @@ impl AppState {
         self.lib_version.set(v);
         self.favs
             .set(core().lib.favourite_ids().into_iter().collect());
-        self.downloaded.set(
-            core()
-                .lib
-                .tracks(Some(tecno_core::Source::Downloaded), Default::default())
-                .into_iter()
-                .map(|t| t.id)
-                .collect(),
-        );
+        self.downloaded
+            .set(core().lib.downloaded_ids().into_iter().collect());
     }
 
     pub fn play(self, tracks: &[Track], index: usize) {

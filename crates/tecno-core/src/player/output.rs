@@ -23,6 +23,9 @@ pub struct Shared {
     /// Number of rings adopted by the callback.
     pub ring_gen: AtomicU64,
     pub underruns: AtomicU64,
+    /// Waveform of the current stream, filled in as it plays (streams can't
+    /// be analysed ahead): track id and bar heights.
+    pub live_wave: parking_lot::Mutex<(String, Vec<u8>)>,
     /// Spectrum for the visualiser.
     pub spectrum: super::spectrum::Spectrum,
 }
@@ -35,6 +38,7 @@ impl Shared {
             consumed: AtomicU64::new(0),
             ring_gen: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            live_wave: Default::default(),
             spectrum: Default::default(),
         })
     }

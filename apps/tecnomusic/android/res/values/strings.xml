@@ -8,4 +8,6 @@
     <string name="tm_pause">Pause</string>
     <string name="tm_next">Next</string>
     <string name="tm_previous">Previous</string>
+    <string name="tm_widget_idle">Tap to play music</string>
+    <string name="tm_widget_about">The song that is playing, with controls</string>
 </resources>

@@ -22,6 +22,8 @@ struct Stats {
     artists: Vec<(String, u32)>,
     tags: Vec<String>,
     top: Vec<Track>,
+    streak: u32,
+    hours: Vec<u32>,
 }
 
 fn load(days: i64) -> Stats {
@@ -36,6 +38,8 @@ fn load(days: i64) -> Stats {
         artists,
         tags: p.top_tags(5).into_iter().map(|t| p.tag_name(&t)).collect(),
         top: lib.most_played(10),
+        streak: lib.streak(),
+        hours: lib.plays_by_hour(since).to_vec(),
     }
 }
 
@@ -48,6 +52,8 @@ pub fn StatsView() -> Element {
         background(move || load(d)).await.unwrap_or_default()
     });
     let s = stats.read().clone().unwrap_or_default();
+    let busiest = s.hours.iter().copied().max().unwrap_or(1).max(1);
+    let peak = s.hours.iter().position(|n| *n == busiest).unwrap_or(24);
     let max = s.artists.first().map(|a| a.1).unwrap_or(1).max(1);
     let top = use_memo(move || {
         stats
@@ -62,13 +68,20 @@ pub fn StatsView() -> Element {
                 button { key: "{label}", class: if range() == d { "chip on press" } else { "chip press" }, onclick: move |_| range.set(d), "{label}" }
             }
         }
-        div { class: "stat-hero glass",
-            small { "Minutes listened" }
+        div { class: "stat-hero",
             b { "{s.minutes}" }
-            div { class: "stat-row",
-                span { b { "{s.plays}" } " plays" }
-                span { b { "{s.songs}" } " songs" }
+            p { if s.minutes == 1 { "minute of music" } else { "minutes of music" } }
+            p { "{s.plays} plays of {crate::components::songs(s.songs as usize)}"
+                if s.streak > 1 { ", {s.streak} days in a row" } }
+        }
+        if s.plays > 0 {
+            div { class: "sec", h3 { "When you listen" } }
+            div { class: "hours", role: "img", aria_label: "Plays by hour of the day, most around {peak}:00",
+                for (h, n) in s.hours.iter().copied().enumerate() {
+                    i { key: "{h}", class: if h == peak { "peak" } else { "" }, style: "--h:{n as f64 / busiest as f64}" }
+                }
             }
+            div { class: "hourlabels", span { "Midnight" } span { "6:00" } span { "Noon" } span { "18:00" } span { "Midnight" } }
         }
         if !s.tags.is_empty() {
             div { class: "sec", h3 { "Your sound" } }
@@ -92,7 +105,7 @@ pub fn StatsView() -> Element {
             }
         }
         if !top.read().is_empty() {
-            div { class: "sec", h3 { "On repeat" } }
+            div { class: "sec", h3 { "Most played this month" } }
             crate::components::TrackList { tracks: top }
         }
         if s.plays == 0 {
@@ -129,7 +142,7 @@ const CREDITS: [(&str, &str); 10] = [
         "Radio Browser",
         "Community directory of live internet radio stations.",
     ),
-    ("Inter typeface", "SIL Open Font License 1.1."),
+    ("Archivo typeface", "SIL Open Font License 1.1."),
     ("Opus codec", "Opus decoding by libopus (BSD-3-Clause)."),
     (
         "Open-source software",
@@ -141,7 +154,7 @@ const CREDITS: [(&str, &str); 10] = [
 pub fn CreditsView() -> Element {
     rsx! {
         div { class: "settings",
-            div { class: "group glass",
+            div { class: "group",
                 for (name, body) in CREDITS {
                     div { key: "{name}", class: "set", div { b { "{name}" } small { "{body}" } } }
                 }

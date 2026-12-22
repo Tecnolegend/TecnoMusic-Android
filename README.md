@@ -2,14 +2,17 @@
 
 # TecnoMusic (Android + shared engine)
 
-A premium music player written in **Rust**: your local library with gapless playback, free
-and legally licensed music to stream and download from official open-catalogue APIs, a
-personal feed, live internet radio and song radio driven by an on-device taste engine, Slowed + Reverb /
-Nightcore effects, synced lyrics and a Dynamic Island now-playing pill. Android first
-(Android 11 → 17), then Windows (`tecnomusic-windows`, which reuses this repo's
-`tecno-core` and `tecno-ui`).
+A music player written in **Rust** for Android 11 to 17: your own songs with gapless playback, plus
+free, legally licensed music to stream and download, and live radio.
 
-> Status: **Android v0.3.0**. See [PROGRESS.md](PROGRESS.md).
+- **Flow**: slide from calm to intense and it plays your library at that energy.
+- **Sound map**: every song placed by tempo and energy. Tap one, or draw a line to play what it crosses.
+- **Waveform seek bar**, repeat a part, bookmarks, smooth queue ordering.
+- Even volume, skip silence, 10-band equalizer, crossfade, Slowed + Reverb, Nightcore, 8D, Sing along.
+- Smart lists, synced lyrics, sleep timer, car mode, listening stats, home-screen widget.
+- Recommendations are worked out on the phone.
+
+> Status: **Android v0.6.0**. See [PROGRESS.md](PROGRESS.md).
 
 API keys are never committed: put them in `.env` (git-ignored, see below) for local builds
 and in GitHub Actions secrets (`TECNO_JAMENDO_CLIENT_ID`, optional `TECNO_AUDIUS_API_KEY`)
@@ -20,10 +23,10 @@ for release builds. They are baked into the binary at build time.
 | Path | What |
 |---|---|
 | `crates/tecno-core` | Engine: playback, library, providers, downloads, settings. Pure Rust, no UI or OS types. |
-| `crates/tecno-cli` | Command-line harness for the engine (`play`, `scan`, `search`, `trending`, `offline-check`). |
-| `crates/tecno-ui` | Dioxus 0.7 UI and the "Crimson Glass" design system (`assets/theme.css`). |
+| `crates/tecno-cli` | Command-line harness for the engine (`play`, `scan`, `search`, `trending`, `measure`, `offline-check`). |
+| `crates/tecno-ui` | Dioxus 0.7 UI and its design tokens (`assets/theme.css`). |
 | `apps/tecnomusic` | The app binary (`dx` builds it for Android; desktop for development) and the JNI bridge. |
-| `apps/tecnomusic/android` | The Android shell: Kotlin activity, media service, island overlay, manifest, Gradle module. |
+| `apps/tecnomusic/android` | The Android shell: Kotlin activity, media service, widget, floating player, manifest, Gradle module. |
 | `xtask` | Build tooling: `cargo xtask android`, `cargo xtask brand`, `cargo xtask design`. |
 | `branding/` | Logo sources and every generated icon/asset. See [branding/BRAND.md](branding/BRAND.md). |
 | `docs/design/` | Clickable design preview, screenshots, logo options sheet. |

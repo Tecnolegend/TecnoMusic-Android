@@ -199,6 +199,8 @@ pub struct Effects {
     pub spatial: f32,
     /// Bass boost, 0..=1.
     pub bass: f32,
+    /// Sing-along: how far the lead vocal is turned down, 0..=1.
+    pub karaoke: f32,
 }
 
 impl Effects {
@@ -207,6 +209,7 @@ impl Effects {
         reverb: 0.0,
         spatial: 0.0,
         bass: 0.0,
+        karaoke: 0.0,
     };
 }
 
@@ -224,7 +227,7 @@ impl Effects {
 }
 
 /// Named effect presets shown in the player.
-pub const EFFECT_PRESETS: [(&str, Effects); 8] = [
+pub const EFFECT_PRESETS: [(&str, Effects); 9] = [
     (
         "Off",
         Effects {
@@ -291,7 +294,59 @@ pub const EFFECT_PRESETS: [(&str, Effects); 8] = [
             ..Effects::NONE
         },
     ),
+    (
+        "Sing along",
+        Effects {
+            karaoke: 1.0,
+            ..Effects::NONE
+        },
+    ),
 ];
+
+/// Turns the lead vocal down. It is nearly always mixed dead centre, so the
+/// centre is reduced between the bass and the cymbals, which stay.
+pub struct Karaoke {
+    amount: f32,
+    low: f32,
+    high: f32,
+    lp: [f32; 2],
+    hp: [f32; 2],
+}
+
+impl Karaoke {
+    pub fn new(rate: u32) -> Self {
+        let a = |hz: f32| 1.0 - (-2.0 * std::f32::consts::PI * hz / rate as f32).exp();
+        Karaoke {
+            amount: 0.0,
+            low: a(160.0),
+            high: a(7_000.0),
+            lp: [0.0; 2],
+            hp: [0.0; 2],
+        }
+    }
+
+    pub fn set(&mut self, amount: f32) {
+        self.amount = amount.clamp(0.0, 1.0);
+    }
+
+    /// Interleaved stereo only; other layouts pass through.
+    pub fn process(&mut self, buf: &mut [f32], channels: usize) {
+        if self.amount == 0.0 || channels != 2 {
+            return;
+        }
+        for f in buf.chunks_exact_mut(2) {
+            let mid = 0.5 * (f[0] + f[1]);
+            // Two poles each side keep the bass and air out of the cut.
+            self.lp[0] += self.low * (mid - self.lp[0]);
+            self.lp[1] += self.low * (self.lp[0] - self.lp[1]);
+            self.hp[0] += self.high * (mid - self.hp[0]);
+            self.hp[1] += self.high * (self.hp[0] - self.hp[1]);
+            let voice = (self.hp[1] - self.lp[1]) * self.amount;
+            f[0] -= voice;
+            f[1] -= voice;
+        }
+    }
+}
 
 struct Comb {
     buf: Vec<f32>,
@@ -695,5 +750,29 @@ mod tests {
         let mut off = Spatial::new(44_100);
         off.process(&mut a, 2);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn sing_along_cuts_the_centre_and_keeps_bass_and_sides() {
+        let level = |hz: f32, right: f32| {
+            let mut k = Karaoke::new(48_000);
+            k.set(1.0);
+            let mut b: Vec<f32> = (0..48_000)
+                .flat_map(|i| {
+                    let s = (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
+                    [s, s * right]
+                })
+                .collect();
+            k.process(&mut b, 2);
+            let tail = &b[48_000..];
+            (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt() / 0.3535
+        };
+        assert!(
+            level(1_000.0, 1.0) < 0.35,
+            "voice stays: {}",
+            level(1_000.0, 1.0)
+        );
+        assert!(level(50.0, 1.0) > 0.8, "bass lost: {}", level(50.0, 1.0));
+        assert!(level(1_000.0, -1.0) > 0.95, "sides lost");
     }
 }

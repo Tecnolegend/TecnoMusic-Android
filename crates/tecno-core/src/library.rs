@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::analysis::Analysis;
 use crate::model::{Group, Playlist, Provider, Source, Track};
 
 const SCHEMA_VERSION: i64 = 2;
@@ -52,6 +53,50 @@ pub enum Sort {
     Title,
     Artist,
     Album,
+}
+
+/// Playlists that fill themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smart {
+    OnRepeat,
+    Calm,
+    Intense,
+    Running,
+    Unplayed,
+    Forgotten,
+}
+
+impl Smart {
+    pub const ALL: [Smart; 6] = [
+        Smart::OnRepeat,
+        Smart::Calm,
+        Smart::Intense,
+        Smart::Running,
+        Smart::Unplayed,
+        Smart::Forgotten,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Smart::OnRepeat => "On repeat",
+            Smart::Calm => "Calm",
+            Smart::Intense => "Intense",
+            Smart::Running => "Running",
+            Smart::Unplayed => "Never played",
+            Smart::Forgotten => "Forgotten favourites",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Smart::OnRepeat => "What you've played most this month",
+            Smart::Calm => "The quietest quarter of your library",
+            Smart::Intense => "The hardest-hitting quarter of your library",
+            Smart::Running => "150 to 185 steps a minute",
+            Smart::Unplayed => "Songs you haven't tried yet",
+            Smart::Forgotten => "Songs you've left for a month or more",
+        }
+    }
 }
 
 impl Library {
@@ -131,7 +176,14 @@ impl Library {
              CREATE TABLE IF NOT EXISTS events(track_id TEXT NOT NULL, artist TEXT NOT NULL,
                 genre TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, weight REAL NOT NULL,
                 at INTEGER NOT NULL DEFAULT (strftime('%s','now')));
-             CREATE INDEX IF NOT EXISTS events_at ON events(at);",
+             CREATE INDEX IF NOT EXISTS events_at ON events(at);
+             CREATE TABLE IF NOT EXISTS analysis(track_id TEXT PRIMARY KEY, ok INTEGER NOT NULL,
+                bpm REAL NOT NULL DEFAULT 0, energy REAL NOT NULL DEFAULT 0,
+                loudness REAL NOT NULL DEFAULT 0, peak REAL NOT NULL DEFAULT 0,
+                start_ms INTEGER NOT NULL DEFAULT 0, end_ms INTEGER NOT NULL DEFAULT 0,
+                wave BLOB NOT NULL DEFAULT x'');
+             CREATE TABLE IF NOT EXISTS moments(track_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                PRIMARY KEY(track_id, at_ms));",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Library {
@@ -448,6 +500,226 @@ impl Library {
         .unwrap_or(0)
     }
 
+    /// The newest songs in the library.
+    pub fn newest(&self, limit: usize) -> Vec<Track> {
+        self.query(
+            &format!(
+                "SELECT {TRACK_COLS} FROM tracks WHERE {} ORDER BY added_at DESC, title COLLATE NOCASE LIMIT ?1",
+                self.vis()
+            ),
+            [limit as i64],
+        )
+    }
+
+    pub fn downloaded_ids(&self) -> Vec<String> {
+        self.strings("SELECT id FROM tracks WHERE source='downloaded'", [])
+    }
+
+    /// Paths of the songs on this device.
+    pub fn local_paths(&self) -> Vec<String> {
+        self.strings("SELECT location FROM tracks WHERE source='local'", [])
+    }
+
+    fn strings(&self, sql: &str, p: impl rusqlite::Params) -> Vec<String> {
+        let c = self.conn.lock();
+        c.prepare(sql)
+            .and_then(|mut st| Ok(st.query_map(p, |r| r.get(0))?.flatten().collect()))
+            .unwrap_or_default()
+    }
+
+    // ----------------------------------------------------------- analysis --
+
+    /// Songs on this device whose audio hasn't been measured, newest first.
+    pub fn needing_analysis(&self, limit: usize) -> Vec<Track> {
+        self.query(
+            &format!(
+                "SELECT {TRACK_COLS} FROM tracks t WHERE source!='online' AND {}
+                 AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.track_id=t.id)
+                 ORDER BY added_at DESC LIMIT ?1",
+                self.vis()
+            ),
+            [limit as i64],
+        )
+    }
+
+    /// How many songs are still to be measured.
+    pub fn unmeasured(&self) -> usize {
+        self.conn
+            .lock()
+            .query_row(
+                &format!(
+                    "SELECT count(*) FROM tracks t WHERE source!='online' AND {}
+                     AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.track_id=t.id)",
+                    self.vis()
+                ),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize
+    }
+
+    /// Stores a result; `None` remembers that the file can't be measured.
+    pub fn set_analysis(&self, id: &str, a: Option<&Analysis>) {
+        let none = Analysis::default();
+        let (ok, a) = (a.is_some(), a.unwrap_or(&none));
+        let _ = self.conn.lock().execute(
+            "INSERT OR REPLACE INTO analysis(track_id, ok, bpm, energy, loudness, peak, start_ms, end_ms, wave)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![id, ok, a.bpm, a.energy, a.loudness, a.peak, a.start_ms as i64, a.end_ms as i64, a.wave],
+        );
+    }
+
+    pub fn analysis(&self, id: &str) -> Option<Analysis> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT bpm, energy, loudness, peak, start_ms, end_ms, wave FROM analysis
+                 WHERE track_id=?1 AND ok=1",
+                [id],
+                |r| {
+                    Ok(Analysis {
+                        bpm: r.get(0)?,
+                        energy: r.get(1)?,
+                        loudness: r.get(2)?,
+                        peak: r.get(3)?,
+                        start_ms: r.get::<_, i64>(4)? as u64,
+                        end_ms: r.get::<_, i64>(5)? as u64,
+                        wave: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Whether the song was measured already (or can't be).
+    pub fn is_measured(&self, id: &str) -> bool {
+        self.conn
+            .lock()
+            .query_row("SELECT 1 FROM analysis WHERE track_id=?1", [id], |_| Ok(()))
+            .is_ok()
+    }
+
+    /// (tempo, energy) of every measured song in the library, by id.
+    pub fn sound_points(&self) -> Vec<(String, f32, f32)> {
+        let c = self.conn.lock();
+        c.prepare(&format!(
+            "SELECT t.id, a.bpm, a.energy FROM analysis a JOIN tracks t ON t.id=a.track_id
+             WHERE a.ok=1 AND {} ORDER BY a.energy, t.id",
+            self.vis()
+        ))
+        .and_then(|mut st| {
+            Ok(st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .flatten()
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Tracks for `ids`, in that order; unknown ids are left out.
+    pub fn by_ids(&self, ids: &[String]) -> Vec<Track> {
+        ids.iter().filter_map(|id| self.get(id)).collect()
+    }
+
+    // ------------------------------------------------------------ moments --
+
+    /// Bookmarks in a song, in ms.
+    pub fn moments(&self, id: &str) -> Vec<u64> {
+        let c = self.conn.lock();
+        c.prepare("SELECT at_ms FROM moments WHERE track_id=?1 ORDER BY at_ms")
+            .and_then(|mut st| {
+                Ok(st
+                    .query_map([id], |r| r.get::<_, i64>(0))?
+                    .flatten()
+                    .map(|v| v as u64)
+                    .collect())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Adds a bookmark, or removes the one within 1.5 s of it. True if added.
+    pub fn toggle_moment(&self, id: &str, at_ms: u64) -> bool {
+        let c = self.conn.lock();
+        let gone = c
+            .execute(
+                "DELETE FROM moments WHERE track_id=?1 AND abs(at_ms - ?2) < 1500",
+                params![id, at_ms as i64],
+            )
+            .unwrap_or(0);
+        gone == 0
+            && c.execute(
+                "INSERT INTO moments(track_id, at_ms) VALUES (?1, ?2)",
+                params![id, at_ms as i64],
+            )
+            .is_ok()
+    }
+
+    // -------------------------------------------------------- smart lists --
+
+    /// A playlist that keeps itself up to date.
+    pub fn smart(&self, s: Smart) -> Vec<Track> {
+        let cols = TRACK_COLS
+            .split(", ")
+            .map(|c| format!("t.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (join, cond, order) = match s {
+            Smart::Unplayed => (
+                "",
+                "NOT EXISTS (SELECT 1 FROM plays p WHERE p.track_id=t.id)",
+                "t.added_at DESC, t.id",
+            ),
+            Smart::OnRepeat => (
+                "JOIN (SELECT track_id, count(*) n FROM plays
+                       WHERE played_at > strftime('%s','now') - 2592000
+                       GROUP BY track_id HAVING n >= 2) p ON p.track_id=t.id",
+                "1",
+                "p.n DESC, t.id",
+            ),
+            Smart::Forgotten => (
+                "JOIN (SELECT track_id, count(*) n, max(played_at) last FROM plays
+                       GROUP BY track_id) p ON p.track_id=t.id",
+                "p.last < strftime('%s','now') - 2592000",
+                "p.n DESC, t.id",
+            ),
+            // The calmest and most intense quarter of this library, not a fixed level.
+            Smart::Calm => (
+                "JOIN (SELECT track_id, energy, percent_rank() OVER (ORDER BY energy) r
+                       FROM analysis WHERE ok=1) a ON a.track_id=t.id",
+                "a.r <= 0.25",
+                "a.energy, t.id",
+            ),
+            Smart::Intense => (
+                "JOIN (SELECT track_id, energy, percent_rank() OVER (ORDER BY energy) r
+                       FROM analysis WHERE ok=1) a ON a.track_id=t.id",
+                "a.r >= 0.75",
+                "a.energy DESC, t.id",
+            ),
+            Smart::Running => (
+                "JOIN analysis a ON a.track_id=t.id AND a.ok=1",
+                "(a.bpm BETWEEN 150 AND 185 OR a.bpm BETWEEN 75 AND 92.5) AND a.energy > 0.45",
+                "a.energy DESC, t.id",
+            ),
+        };
+        self.query(
+            &format!(
+                "SELECT {cols} FROM tracks t {join} WHERE {} AND {cond} ORDER BY {order} LIMIT 200",
+                self.vis().replace("clip", "t.clip")
+            ),
+            [],
+        )
+    }
+
+    /// Corrects a song's names by hand.
+    pub fn edit_track(&self, id: &str, title: &str, artist: &str, album: &str) {
+        let _ = self.conn.lock().execute(
+            "UPDATE tracks SET title=?2, artist=?3, album=?4 WHERE id=?1",
+            params![id, title, artist, album],
+        );
+    }
+
     pub fn album_tracks(&self, album: &str) -> Vec<Track> {
         self.query(
             &format!(
@@ -743,6 +1015,46 @@ impl Library {
         (plays.0, plays.1, artists)
     }
 
+    /// Days in a row with music, counting back from today (or yesterday, so
+    /// the streak isn't lost before today's first song).
+    pub fn streak(&self) -> u32 {
+        let c = self.conn.lock();
+        let days: Vec<i64> = c
+            .prepare(
+                "SELECT DISTINCT CAST(julianday(date('now','localtime'))
+                    - julianday(date(played_at,'unixepoch','localtime')) AS INTEGER) d
+                 FROM plays ORDER BY d LIMIT 1000",
+            )
+            .and_then(|mut st| Ok(st.query_map([], |r| r.get(0))?.flatten().collect()))
+            .unwrap_or_default();
+        let from = days.first().copied().filter(|d| *d <= 1).unwrap_or(-1);
+        (from..).zip(days).take_while(|(want, d)| want == d).count() as u32
+    }
+
+    /// Plays per hour of the day (local time) since `since`.
+    pub fn plays_by_hour(&self, since: i64) -> [u32; 24] {
+        let mut out = [0; 24];
+        let c = self.conn.lock();
+        let rows: Vec<(usize, u32)> = c
+            .prepare(
+                "SELECT CAST(strftime('%H', played_at, 'unixepoch', 'localtime') AS INTEGER), count(*)
+                 FROM plays WHERE played_at >= ?1 GROUP BY 1",
+            )
+            .and_then(|mut st| {
+                Ok(st
+                    .query_map([since], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
+                    .flatten()
+                    .collect())
+            })
+            .unwrap_or_default();
+        for (h, n) in rows {
+            if h < 24 {
+                out[h] = n;
+            }
+        }
+        out
+    }
+
     /// Total minutes listened since `since`, from completed-play events.
     pub fn minutes_listened(&self, since: i64) -> u32 {
         self.conn
@@ -896,5 +1208,77 @@ mod tests {
         assert_eq!(lib.albums().len(), 2);
         assert_eq!(lib.artists()[0].count, 2);
         assert_eq!(lib.artist_tracks("Kaia").len(), 2);
+    }
+
+    fn sound(bpm: f32, energy: f32) -> Analysis {
+        Analysis {
+            bpm,
+            energy,
+            peak: 0.9,
+            loudness: -12.0,
+            start_ms: 100,
+            end_ms: 9_000,
+            wave: vec![1, 2, 3],
+        }
+    }
+
+    #[test]
+    fn analysis_round_trips_and_feeds_smart_lists() {
+        let lib = Library::open_in_memory().unwrap();
+        for i in 0..8 {
+            let id = format!("local:{i}");
+            lib.upsert(&t(&id, &format!("S{i}"), "A", "B"), 1, 1)
+                .unwrap();
+        }
+        assert_eq!(lib.needing_analysis(50).len(), 8);
+        for i in 0..7 {
+            let a = sound(60.0 + i as f32 * 17.0, i as f32 / 7.0);
+            lib.set_analysis(&format!("local:{i}"), Some(&a));
+        }
+        lib.set_analysis("local:7", None);
+        assert!(lib.needing_analysis(50).is_empty());
+        assert_eq!(lib.analysis("local:2"), Some(sound(94.0, 2.0 / 7.0)));
+        assert_eq!(lib.analysis("local:7"), None);
+        assert_eq!(lib.sound_points().len(), 7);
+        let first = |s| lib.smart(s).first().map(|t| t.id.clone());
+        assert_eq!(first(Smart::Calm).as_deref(), Some("local:0"));
+        assert_eq!(first(Smart::Intense).as_deref(), Some("local:6"));
+        assert_eq!(first(Smart::Running).as_deref(), Some("local:6"));
+        assert_eq!(lib.smart(Smart::Unplayed).len(), 8);
+        let one = lib.get("local:3").unwrap();
+        lib.record_play(&one);
+        lib.record_play(&one);
+        assert_eq!(first(Smart::OnRepeat).as_deref(), Some("local:3"));
+        assert_eq!(lib.smart(Smart::Unplayed).len(), 7);
+        assert!(lib.smart(Smart::Forgotten).is_empty());
+        assert_eq!(lib.streak(), 1);
+        assert_eq!(lib.plays_by_hour(0).iter().sum::<u32>(), 2);
+    }
+
+    #[test]
+    fn a_streak_needs_days_in_a_row() {
+        let lib = Library::open_in_memory().unwrap();
+        assert_eq!(lib.streak(), 0);
+        for days in [1, 2, 3, 5] {
+            lib.conn
+                .lock()
+                .execute(
+                    "INSERT INTO plays VALUES ('x', '{}', strftime('%s','now') - ?1 * 86400)",
+                    [days],
+                )
+                .unwrap();
+        }
+        assert_eq!(lib.streak(), 3);
+    }
+
+    #[test]
+    fn moments_toggle_when_close_together() {
+        let lib = Library::open_in_memory().unwrap();
+        assert!(lib.toggle_moment("a", 40_000));
+        assert!(lib.toggle_moment("a", 10_000));
+        assert_eq!(lib.moments("a"), [10_000, 40_000]);
+        assert!(!lib.toggle_moment("a", 40_900));
+        assert_eq!(lib.moments("a"), [10_000]);
+        assert!(lib.moments("b").is_empty());
     }
 }
