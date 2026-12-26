@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<!-- Generated from docs/HOW-IT-WORKS.md by tools/site.py -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works | TecnoMusic for Android</title>
+<meta name="description" content="How TecnoMusic plays, measures and recommends music on your phone: the audio engine, Flow, Sound map and its online sources.">
+<meta name="author" content="Tecnolegend">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://tecnolegend.github.io/TecnoMusic-Android/how-it-works.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="How it works | TecnoMusic">
+<meta property="og:description" content="How TecnoMusic plays, measures and recommends music on your phone: the audio engine, Flow, Sound map and its online sources.">
+<meta property="og:url" content="https://tecnolegend.github.io/TecnoMusic-Android/how-it-works.html">
+<meta property="og:image" content="https://tecnolegend.github.io/TecnoMusic-Android/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top"><a href="./" aria-label="TecnoMusic home"><img src="assets/logo.svg" alt="TecnoMusic" width="157" height="30"></a><nav aria-label="Main"><a href="how-it-works.html" aria-current=page>How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a class="keep" href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">Download</a></nav></header>
+<main class="doc">
+<h1 id="how-tecnomusic-works">How TecnoMusic works</h1>
+<p>TecnoMusic is a Rust program with a small Kotlin shell around it. Rust plays the music, keeps the
+library and draws the interface; Kotlin connects it to Android: the notification, the lock screen,
+headset buttons, the widget and permissions.</p>
+<pre><code> Interface      crates/tecno-ui        Dioxus components, shown in Android's WebView
+     │
+ Engine         crates/tecno-core      playback, library, streaming, recommendations
+     │
+ App            apps/tecnomusic        starts both; talks to Android over JNI
+     │
+ Android shell  apps/tecnomusic/android (Kotlin) media session, service, widget
+</code></pre>
+<p>The engine knows nothing about Android or the interface, so it can be tested on a computer and used
+from the command line (<code>crates/tecno-cli</code>).</p>
+<h2 id="playing-a-song">Playing a song</h2>
+<pre><code>file or stream → decode → resample → effects and equalizer → ring buffer → speaker
+     (Symphonia, libopus)   (rubato)                          (0.4 s)      (AAudio)
+</code></pre>
+<p>One thread decodes and fills a short buffer. The audio callback only copies samples out of it: it never
+waits for a lock, a file or memory, because any of those could cause a click.</p>
+<p><strong>Gapless.</strong> Twenty seconds before a song ends, the next one is opened on a helper thread. When the last
+sample of the first song is written, the next sample is the first of the second. Crossfade mixes the two
+with equal-power curves instead.</p>
+<p><strong>Seeking and skipping</strong> swap in a new, empty buffer, so you never hear the tail of the old one.</p>
+<p><strong>Streams</strong> are kept in memory while you listen. If the connection drops, the app asks the server to
+continue from the byte where it stopped. Seeking inside a stream reuses what has already arrived.</p>
+<p><strong>Unplugging</strong> headphones or losing Bluetooth pauses the music, and the app moves to the new audio
+device.</p>
+<h2 id="listening-to-your-library">Listening to your library</h2>
+<p>Each song on the phone is measured once, in the background, without any network:</p>
+<ul>
+<li><strong>tempo</strong>, from how often the energy in the sound rises</li>
+<li><strong>energy</strong>, from loudness, brightness and how busy the rhythm is</li>
+<li><strong>loudness</strong>, for <em>Even volume</em></li>
+<li><strong>silence</strong> at both ends, for <em>Skip silence</em></li>
+<li>the <strong>waveform</strong> you see in the seek bar</li>
+</ul>
+<p><em>Flow</em> picks songs near the energy you chose and orders them so each one follows naturally. <em>Sound map</em>
+places every song by tempo and energy. <em>Smooth</em> does the same for the songs waiting in your queue.</p>
+<p>The worker rests half of the time, and the song that is playing goes first.</p>
+<h2 id="finding-your-music">Finding your music</h2>
+<p>The scanner looks through the phone's shared storage and SD cards, and skips app data, camera and
+notification folders and anything marked <code>.nomedia</code>. It reads tags with lofty, and only looks again at
+files that changed. Very short files, voice notes and sound effects are recognised and hidden, and so are
+second copies of the same song.</p>
+<p>The library is one SQLite database with full-text search, in the app's private storage.</p>
+<p>If a song has no cover or no tags, its title and artist are looked up in MusicBrainz, at most one request
+a second. You can turn this off in Settings.</p>
+<h2 id="recommendations">Recommendations</h2>
+<p>Finishing a song, skipping it, liking it or tapping "Not interested" each count for or against its artist
+and style. Older signals fade, with a half-life of 30 days. Mixes, "Recommended for you" and song radio
+all come from that profile, which is built and kept on the phone. To fill the online rows, the app asks
+the catalogues for popular songs in your styles and ranks the answers itself.</p>
+<h2 id="where-online-music-comes-from">Where online music comes from</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Source</th>
+<th>What</th>
+<th>Downloads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Jamendo</td>
+<td>Independent artists, Creative Commons</td>
+<td>If the artist allows it</td>
+</tr>
+<tr>
+<td>Audius</td>
+<td>Artists who publish there themselves</td>
+<td>If the artist allows it</td>
+</tr>
+<tr>
+<td>Internet Archive</td>
+<td>Netlabel releases, Creative Commons and public domain</td>
+<td>Yes, licence shown</td>
+</tr>
+<tr>
+<td>Radio Browser</td>
+<td>Live stations</td>
+<td>No</td>
+</tr>
+</tbody>
+</table></div>
+<p>The app only uses these services' public interfaces. Songs that need payment or a special account are
+left out. A song without a <em>Download</em> button is one whose artist hasn't allowed it.</p>
+<h2 id="the-interface">The interface</h2>
+<p>The interface is written in Rust with Dioxus and drawn by Android's WebView, from files inside the APK.
+Playback position has its own signal, so a ticking clock redraws the seek bar and nothing else. Long lists
+only build the rows on screen, and covers load at the size they are shown. If scrolling drops frames, the
+app turns off blur for that session.</p>
+<p>The theme is red on black. It takes another colour only while the playing song's cover clearly has one.</p>
+<h2 id="building-and-releasing">Building and releasing</h2>
+<p><code>cargo xtask android</code> compiles the engine for 64-bit ARM and x86, adds the Kotlin shell, runs Gradle, then
+checks the signature and the 16 KB memory-page alignment newer phones need. See
+<a href="https://github.com/Tecnolegend/TecnoMusic-Android/blob/main/README.md#build-it-yourself">Build it yourself</a>.</p>
+</main>
+<footer>
+  <nav aria-label="More"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android">Source code</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues">Report a problem</a></nav>
+  <p>Created and maintained by <a href="https://github.com/Tecnolegend" rel="author">Tecnolegend</a>. Code under the MIT licence. Screenshots show demo songs.</p>
+</footer>
+</body>
+</html>

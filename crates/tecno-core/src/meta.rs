@@ -225,8 +225,9 @@ pub fn fix_library(lib: &Library, art_dir: &Path, max: usize) -> usize {
     changed
 }
 
-/// Synced (LRC) or plain lyrics from LRCLIB, cached under `cache_dir`.
-pub fn lyrics(t: &Track, lib: &Library, cache_dir: &Path) -> Option<String> {
+/// Synced (LRC) or plain lyrics from LRCLIB, cached under `cache_dir`. Only the
+/// cache is used unless `online`.
+pub fn lyrics(t: &Track, lib: &Library, cache_dir: &Path, online: bool) -> Option<String> {
     // Keyed by the song, not the file: survives renames by the fixer and is
     // shared by a downloaded copy and its online original.
     let song = format!("{}|{}", normalize(&t.artist), normalize(&t.title));
@@ -235,7 +236,7 @@ pub fn lyrics(t: &Track, lib: &Library, cache_dir: &Path) -> Option<String> {
         return Some(s);
     }
     let key = format!("lyrics:{song}");
-    if Net::is_offline() || lib.lookup_done(&key) || t.artist == "Unknown artist" {
+    if !online || Net::is_offline() || lib.lookup_done(&key) || t.artist == "Unknown artist" {
         return None;
     }
     let mut url = format!(
@@ -246,22 +247,29 @@ pub fn lyrics(t: &Track, lib: &Library, cache_dir: &Path) -> Option<String> {
     if t.duration_ms > 0 {
         url.push_str(&format!("&duration={}", t.duration_ms / 1000));
     }
-    let hit = Net::get_json(&url)
-        .ok()
-        .filter(|v| v.is_object())
-        .or_else(|| {
-            let v = Net::get_json(&format!(
-                "https://lrclib.net/api/search?track_name={}&artist_name={}",
-                enc(&t.title),
-                enc(&t.artist)
-            ))
-            .ok()?;
+    // "Not found" is an answer; anything else is network trouble, tried again
+    // the next time the lyrics are opened.
+    let ask = |url: &str| match Net::get_json(url) {
+        Ok(v) => Ok(Some(v)),
+        Err(crate::net::NetError::Http(e)) if e.contains("404") => Ok(None),
+        Err(e) => Err(e),
+    };
+    let mut hit = ask(&url).ok()?.filter(|v| v.is_object());
+    if hit.is_none() {
+        let found = ask(&format!(
+            "https://lrclib.net/api/search?track_name={}&artist_name={}",
+            enc(&t.title),
+            enc(&t.artist)
+        ))
+        .ok()?;
+        hit = found.as_ref().and_then(|v| {
             let list = v.as_array()?;
             list.iter()
                 .find(|x| x["syncedLyrics"].is_string())
                 .or_else(|| list.first())
                 .cloned()
         });
+    }
     let text = hit.and_then(|v| {
         v["syncedLyrics"]
             .as_str()

@@ -106,11 +106,13 @@ fn LyricsSheet() -> Element {
             }
         }
     }));
+    // Reads the loaded lines itself: they arrive after the first render.
+    let now = use_memo(move || {
+        let ls = lines.read();
+        ls.as_ref()
+            .and_then(|l| tecno_core::lyrics::current(l, (app.position)()))
+    })();
     let lines = lines.read().clone().unwrap_or_default();
-    let now = {
-        let ls = lines.clone();
-        use_memo(move || tecno_core::lyrics::current(&ls, (app.position)()))
-    }();
     let singing = app.settings.read().effects.karaoke > 0.0;
     let synced = lines.first().map(|l| l.at_ms.is_some()).unwrap_or(false);
     use_effect(use_reactive!(|now| {
@@ -152,7 +154,7 @@ fn TrackMenu(track: Track) -> Element {
     let fav = app.favs.read().contains(&t.id);
     let offline = !(app.online)();
     let downloaded = t.source == Source::Downloaded || app.downloaded.read().contains(&t.id);
-    let can_download = t.is_remote() && !downloaded && !t.is_live();
+    let can_download = t.is_remote() && t.download_allowed && !downloaded && !t.is_live();
     let close = move || {
         let mut s = app.sheet;
         s.set(None);

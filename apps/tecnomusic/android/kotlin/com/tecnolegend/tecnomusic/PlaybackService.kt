@@ -185,6 +185,8 @@ class PlaybackService : Service() {
             handler.removeCallbacks(idleStop)
             handler.postDelayed(idleStop, IDLE_STOP_MS)
         }
+        // Long listening: the wake lock is bounded, so renew it with every song.
+        if (np.playing && newSong) acquireWakeLock()
         wasPlaying = np.playing
         if (redraw) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
@@ -227,7 +229,7 @@ class PlaybackService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TecnoMusic:playback")
             .apply { setReferenceCounted(false) }
             .also { wakeLock = it }
-        // Re-armed on every play; bounded so a stuck state can't drain the battery.
+        // Renewed with every song; bounded so a stuck state can't drain the battery.
         lock.acquire(WAKE_LOCK_MS)
     }
 

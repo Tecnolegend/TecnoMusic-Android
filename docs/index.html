@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TecnoMusic: free, open-source music player for Android</title>
+<meta name="description" content="Free, open-source Android music player with no ads, account or tracking. Play your own songs offline, stream free music, and listen to live radio. Download the APK.">
+<meta name="author" content="Tecnolegend">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://tecnolegend.github.io/TecnoMusic-Android/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="assets/Archivo.woff2" as="font" type="font/woff2" crossorigin>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TecnoMusic">
+<meta property="og:title" content="TecnoMusic: free, open-source music player for Android">
+<meta property="og:description" content="Your own songs, free music and live radio. No ads, no account, no tracking.">
+<meta property="og:url" content="https://tecnolegend.github.io/TecnoMusic-Android/">
+<meta property="og:image" content="https://tecnolegend.github.io/TecnoMusic-Android/assets/og.png">
+<meta property="og:image:alt" content="TecnoMusic's home screen, player and sound map">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "MobileApplication",
+  "name": "TecnoMusic",
+  "description": "Free, open-source music player for Android. Plays songs on the phone, streams free music and live radio, with no ads, account or tracking.",
+  "url": "https://tecnolegend.github.io/TecnoMusic-Android/",
+  "image": "https://tecnolegend.github.io/TecnoMusic-Android/assets/og.png",
+  "screenshot": "https://tecnolegend.github.io/TecnoMusic-Android/assets/hero.webp",
+  "applicationCategory": "MultimediaApplication",
+  "operatingSystem": "Android 11 or newer",
+  "downloadUrl": "https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest",
+  "license": "https://opensource.org/license/mit",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Tecnolegend", "url": "https://github.com/Tecnolegend" },
+  "maintainer": { "@type": "Person", "name": "Tecnolegend", "url": "https://github.com/Tecnolegend" }
+}
+</script>
+</head>
+<body>
+<header class="top"><a href="./" aria-label="TecnoMusic home"><img src="assets/logo.svg" alt="TecnoMusic" width="157" height="30"></a><nav aria-label="Main"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a class="keep" href="https://github.com/Tecnolegend/TecnoMusic-Android">GitHub</a></nav></header>
+<main>
+<section class="hero">
+  <div class="in">
+    <h1>A music player that listens first</h1>
+    <p class="lead">TecnoMusic learns how each of your songs sounds, then plays what fits. Free and open source for Android.</p>
+    <div class="act"><a class="btn" href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">Download the APK</a><small>Android 11 or newer, 64-bit</small></div>
+  </div>
+  <div class="flow"><canvas aria-hidden="true"></canvas><input type="range" min="0" max="100" value="50" aria-label="How intense the music should be"></div>
+  <p class="say"><b id="word">Steady</b><span id="about">Music for getting things done.</span></p>
+</section>
+
+<section class="feat">
+  <div><h2>Flow plays your library at any energy</h2><p>The wave above is the app's home screen. Pick a spot between calm and intense and press Play: your own songs start there, and each one leads into the next. It all happens on the phone, even in flight mode.</p></div>
+  <img class="shot" src="assets/screens/home.webp" width="824" height="1800" alt="TecnoMusic home screen with the Flow wave set to Steady" loading="lazy">
+</section>
+<section class="feat flip">
+  <div><h2>See every song you own on one map</h2><p>Sound map places your library by tempo and energy. Tap a dot to start there, or draw a line and hear everything it crosses.</p></div>
+  <img class="shot" src="assets/screens/map.webp" width="824" height="1800" alt="Sound map: red dots placed from slow to fast and calm to intense" loading="lazy">
+</section>
+<section class="feat two">
+  <div><h2>Find the drop before you hear it</h2><p>The seek bar is the song's real waveform. Bookmark a moment, repeat one part, or follow the lyrics line by line. The whole app takes the colour of the cover.</p></div>
+  <div class="pair"><img class="shot" src="assets/screens/player.webp" width="824" height="1800" alt="Player with a red cover and a waveform seek bar" loading="lazy"><img class="shot" src="assets/screens/player-blue.webp" width="824" height="1800" alt="The same player in blue, matching a blue cover" loading="lazy"></div>
+</section>
+
+<section class="band">
+  <h2>No ads, no account, no tracking</h2>
+  <p>Your library, history and recommendations stay on the phone. TecnoMusic has no server and no analytics. It connects only to the music you stream and to open databases for missing covers and lyrics, and you can turn those lookups off. <a href="privacy.html">Read exactly what is sent, and where</a>.</p>
+</section>
+
+<section class="wide">
+  <h2>What it plays, and how</h2>
+  <dl>
+    <dt>Your files</dt><dd>MP3, FLAC, Ogg Vorbis, Opus, M4A/AAC and WAV, from phone storage and SD cards</dd>
+    <dt>Free music</dt><dd>Full songs from Jamendo, Audius and the Internet Archive, with downloads where the artist allows them</dd>
+    <dt>Live radio</dt><dd>Thousands of stations from around the world</dd>
+    <dt>Sound</dt><dd>Gapless playback, crossfade, 10-band equalizer, even volume, skip silence</dd>
+    <dt>Effects</dt><dd>Slowed + Reverb, Nightcore, 8D, bass boost, and vocals turned down for singing along</dd>
+    <dt>Lyrics</dt><dd>Time-synced where available</dd>
+    <dt>Every day</dt><dd>Lock-screen controls, home-screen widget, car mode, sleep timer, floating player</dd>
+  </dl>
+</section>
+
+<section class="wide" id="install" style="padding-top:0">
+  <h2>Install TecnoMusic</h2>
+  <ol>
+    <li>On your phone, open the <a href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">latest release</a>.</li>
+    <li>Download the file ending in <b>arm64-v8a.apk</b>. If it won't install, use the universal one.</li>
+    <li>Open it. If Android asks, allow installs from your browser. You can turn that off again afterwards.</li>
+  </ol>
+  <a class="btn" href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">Download the APK</a>
+</section>
+
+<section class="wide" style="padding-top:0">
+  <h2>Questions</h2>
+  <details><summary>Is TecnoMusic really free?</summary><p>Yes. There is nothing to buy, no ads and no premium version. The code is open source under the MIT licence.</p></details>
+  <details><summary>Does it work offline?</summary><p>Yes. Your own songs, downloads, Flow, Sound map, effects and recommendations all work without a connection.</p></details>
+  <details><summary>Can it play Spotify or YouTube Music?</summary><p>No. It plays the files on your phone, live radio, and music that artists chose to make free.</p></details>
+  <details><summary>Why isn't it on Google Play?</summary><p>For now TecnoMusic is released only on GitHub. Every version is signed with the same key, and the <a href="security.html#checking-your-download">security page</a> shows how to check your download.</p></details>
+  <details><summary>Who makes it?</summary><p>TecnoMusic is created and maintained by <a href="https://github.com/Tecnolegend">Tecnolegend</a>. Found a bug? <a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues/new/choose">Report it on GitHub</a>.</p></details>
+</section>
+</main>
+<footer>
+  <nav aria-label="More"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android">Source code</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues">Report a problem</a></nav>
+  <p>Created and maintained by <a href="https://github.com/Tecnolegend" rel="author">Tecnolegend</a>. Code under the MIT licence. Screenshots show demo songs.</p>
+</footer>
+<script src="assets/flow.js"></script>
+</body>
+</html>

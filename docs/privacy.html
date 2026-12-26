@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<!-- Generated from PRIVACY.md by tools/site.py -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy | TecnoMusic for Android</title>
+<meta name="description" content="What TecnoMusic stores on your phone and every service it connects to. No account, ads, analytics or tracking.">
+<meta name="author" content="Tecnolegend">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://tecnolegend.github.io/TecnoMusic-Android/privacy.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Privacy | TecnoMusic">
+<meta property="og:description" content="What TecnoMusic stores on your phone and every service it connects to. No account, ads, analytics or tracking.">
+<meta property="og:url" content="https://tecnolegend.github.io/TecnoMusic-Android/privacy.html">
+<meta property="og:image" content="https://tecnolegend.github.io/TecnoMusic-Android/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top"><a href="./" aria-label="TecnoMusic home"><img src="assets/logo.svg" alt="TecnoMusic" width="157" height="30"></a><nav aria-label="Main"><a href="how-it-works.html">How it works</a><a href="privacy.html" aria-current=page>Privacy</a><a href="security.html">Security</a><a class="keep" href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">Download</a></nav></header>
+<main class="doc">
+<h1 id="privacy">Privacy</h1>
+<p>TecnoMusic has no account, no ads, no analytics, no crash reporting and no server of its own.
+Nothing about you or your listening is sent to Tecnolegend. This page lists what the app stores and
+every outside service it talks to, so you can check it against the
+<a href="https://github.com/Tecnolegend/TecnoMusic-Android">source code</a>.</p>
+<p>Last updated: 26 December 2026, for version 0.6.1.</p>
+<h2 id="what-stays-on-your-phone">What stays on your phone</h2>
+<p>All of this is kept in the app's private storage, which other apps can't read:</p>
+<ul>
+<li>your library index (titles, artists, albums, file locations) and small copies of covers</li>
+<li>liked songs, playlists, bookmarks and edited names</li>
+<li>play history, skips and "Not interested", used for recommendations and your listening stats</li>
+<li>tempo, energy and loudness measured from your songs</li>
+<li>recent searches, settings and the last queue</li>
+<li>downloaded songs, saved lyrics</li>
+</ul>
+<p>Your music files are only read. They are never uploaded, and editing names in the app does not change
+the files.</p>
+<p>The app opts out of Android's cloud backup and device transfer. Uninstalling TecnoMusic, or clearing its
+data in Android's settings, deletes all of the above, <strong>including downloads made in the app</strong>.</p>
+<h2 id="what-is-sent-over-the-internet">What is sent over the internet</h2>
+<p>As with any website, a service you connect to can see your IP address and that the request came from
+TecnoMusic (<code>TecnoMusic/&lt;version&gt;</code>). The app adds no name, device ID or advertising ID.</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Service</th>
+<th>When</th>
+<th>What it receives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://www.jamendo.com">Jamendo</a>, <a href="https://audius.co">Audius</a>, <a href="https://archive.org">Internet Archive</a></td>
+<td>You search, open a mood or genre, or Home loads its online rows</td>
+<td>The search words, or a genre or style. Home's rows and song radio ask for styles you play often</td>
+</tr>
+<tr>
+<td>The same services and the hosts that store their files</td>
+<td>You stream or download a song, or its cover is shown</td>
+<td>Which song or cover is requested</td>
+</tr>
+<tr>
+<td><a href="https://www.radio-browser.info">Radio Browser</a></td>
+<td>You search, or open live radio; Home may show stations</td>
+<td>Search words or a style. Playing a station adds one to its public play count</td>
+</tr>
+<tr>
+<td>The radio station itself</td>
+<td>You play it</td>
+<td>A normal stream connection. Some stations only offer unencrypted HTTP</td>
+</tr>
+<tr>
+<td><a href="https://musicbrainz.org">MusicBrainz</a> and <a href="https://coverartarchive.org">Cover Art Archive</a></td>
+<td>A song on your phone has no cover, artist or title</td>
+<td>Its title and artist, or its file name if it has no tags</td>
+</tr>
+<tr>
+<td><a href="https://lrclib.net">LRCLIB</a></td>
+<td>You open lyrics and the song has none of its own</td>
+<td>Title, artist and length</td>
+</tr>
+</tbody>
+</table></div>
+<p>These services have their own privacy policies.</p>
+<h3 id="turning-it-off">Turning it off</h3>
+<ul>
+<li><strong>Settings → Library → Find covers and lyrics</strong> stops the MusicBrainz, Cover Art Archive and LRCLIB
+  lookups.</li>
+<li>With no internet connection the app makes no requests at all, and your own songs and downloads keep
+  working. Android's app settings on some phones can also block mobile data for a single app.</li>
+</ul>
+<h2 id="permissions">Permissions</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Permission</th>
+<th>Why</th>
+<th>Needed?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Music and audio (storage on Android 11 and 12)</td>
+<td>Find and play songs on the phone</td>
+<td>Only for your own files. You can say no and just stream</td>
+</tr>
+<tr>
+<td>Notifications</td>
+<td>Playback controls in the notification</td>
+<td>Optional</td>
+</tr>
+<tr>
+<td>Internet, network state</td>
+<td>Streaming, covers, lyrics; noticing when you are offline</td>
+<td>Granted by Android</td>
+</tr>
+<tr>
+<td>Foreground service, wake lock</td>
+<td>Keep playing with the screen off</td>
+<td>Granted by Android</td>
+</tr>
+<tr>
+<td>Display over other apps</td>
+<td>The floating player</td>
+<td>Off unless you turn it on</td>
+</tr>
+</tbody>
+</table></div>
+<p>"Shake to skip" reads the motion sensor while that setting is on. The readings are not stored.</p>
+<p>TecnoMusic never asks for your location, contacts, camera, microphone or files other than audio.</p>
+<h2 id="children">Children</h2>
+<p>The app collects no personal data from anyone, including children. Streamed catalogues can contain
+explicit lyrics.</p>
+<h2 id="changes-and-questions">Changes and questions</h2>
+<p>Changes to this page are visible in the repository's history. Questions:
+<a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues">open an issue</a>.</p>
+</main>
+<footer>
+  <nav aria-label="More"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android">Source code</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues">Report a problem</a></nav>
+  <p>Created and maintained by <a href="https://github.com/Tecnolegend" rel="author">Tecnolegend</a>. Code under the MIT licence. Screenshots show demo songs.</p>
+</footer>
+</body>
+</html>

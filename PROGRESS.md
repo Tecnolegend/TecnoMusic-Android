@@ -1,6 +1,40 @@
-# TecnoMusic (Android + shared engine): progress
+# TecnoMusic: progress
 
-## Status: Android v0.6.0
+## Status: Android v0.6.1
+
+### v0.6.1: first public release
+
+Fixes in the engine:
+- **Streams start on a helper thread.** A slow server no longer freezes the controls or the song that
+  is still playing. The next stream is opened ahead the same way.
+- **A dropped connection resumes** where it stopped, for streams and downloads, instead of ending the
+  song early. A connection that goes quiet gives up after 30 seconds instead of loading forever.
+- **Seeking in a stream** reuses what has arrived instead of downloading the song again.
+- **Losing the audio device** (Bluetooth, USB) moves playback to the new one instead of going silent.
+- Failed downloads leave no partial file behind, are checked for completeness, and can be tried again.
+- A server claiming a huge file size can no longer exhaust the phone's memory.
+- Reopening the app with a stream in the queue uses no data until you press play, and returns to the
+  same place in the song.
+- Playing a list offline starts with the next song that can play, not the first in the list.
+- After several unplayable songs in a row, the next song you choose starts normally.
+
+Fixes in the app:
+- **Synced lyrics follow the song.** The current line was never highlighted.
+- Pause works while a stream is loading.
+- Lyrics that couldn't be fetched because of a bad connection are looked for again.
+- Clear cache now removes saved lyrics and unused covers, and keeps covers in use.
+- A swipe interrupted by a system gesture no longer leaves the player or a row half-moved.
+- Listening for more than three hours with the screen off keeps the phone awake enough to go on.
+- Quick picks on a new library are no longer all by one artist.
+- The welcome screen is no longer covered by a scan message.
+
+Changes:
+- **Downloads follow the artist's choice.** The Download button only appears for songs whose artist
+  allows it, now that the app is public.
+- New setting **Find covers and lyrics**, to stop looking songs up in open databases.
+- Website, privacy, security and how-it-works pages, contribution guide, plain MIT licence.
+
+The Android changes (audio device, wake lock) are compiled and packaged but were not run on a phone.
 
 ### v0.6.0: the app listens to your songs, new design, much less memory
 
@@ -94,8 +128,8 @@ Changes:
   other apps stays as "Floating player").
 - Scans the whole phone (internal storage + SD cards), skipping app data, camera, screenshot and
   recording folders.
-- **Download all** on any playlist, mix, favourites, album or list; any streamed song can be
-  saved (its stream is stored when the catalogue has no separate download file). Live radio can't.
+- **Download all** on any playlist, mix, favourites, album or list; any streamed song could be
+  saved (changed in 0.6.1: only where the artist allows it). Live radio can't.
 - New: **8D audio** and **Bass boost** (also as presets), **Moods** (Chill, Focus, Workout,
   Party, Late night, Sad, Sleep, Gaming) on Home and Search, **Car mode** (huge controls).
 - Not added: YouTube Music / ytmusicapi (unofficial API and stream extraction).
@@ -238,11 +272,11 @@ per-ABI and universal APKs to `dist/`.
 ### Known issues / limits
 
 - **No device or emulator here** (no KVM), so the Android shell is compiled and packaged but
-  not run on a phone yet. Please install `TecnoMusic-0.1.0-arm64-v8a.apk` and report anything
+  not run on a phone yet. Please report anything
   odd (notification, lock screen controls, island overlay, back gesture).
 - The container's network blocks Audius content nodes and archive.org download servers, so
   online playback was verified against a local server; on a phone it uses the real hosts.
-- Jamendo stays hidden until a client ID is set (`.env` at build time, or Settings).
+- Jamendo stays hidden in builds without a client ID (`.env` at build time).
 - **64-bit only** (arm64-v8a, x86_64): Dioxus 0.7.10 refuses to build for 32-bit Android
   (`manganis`: "Only 64-bit Android targets are supported"). Android 11+ phones that can
   only run 32-bit apps are rare low-end devices.
@@ -251,6 +285,5 @@ per-ABI and universal APKs to `dist/`.
 
 ### Next
 
-1. Phone run of v0.2.0; fix what it finds.
-2. Internet radio stations (Radio Browser), streamed live.
-3. Windows app (W1–W3) on the shared crates.
+1. Fix what the first public users find.
+2. Windows app on the shared crates.

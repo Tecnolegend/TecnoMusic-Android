@@ -1,4 +1,4 @@
-//! TecnoMusic shared UI (Dioxus 0.7), "Crimson Glass" design system.
+//! TecnoMusic shared UI (Dioxus 0.7), red and black.
 //!
 //! The shell (Android app, Windows app) opens a [`tecno_core::Core`], calls
 //! [`init`], then launches [`App`].
@@ -204,7 +204,17 @@ addEventListener('touchend', (e) => {
   }
   g = null;
 }, { passive: true });
-addEventListener('touchcancel', () => { g = null; }, { passive: true });
+// Android took the touch over (a system gesture): put everything back.
+addEventListener('touchcancel', () => {
+  const el = g && (g.kind === 'player' && g.mode === 'art' ? g.art : g.el);
+  if (el) {
+    el.classList.remove('dragging', 'swiping', 'swiped');
+    el.style.transform = '';
+    el.style.setProperty('--sx', '0px');
+    if (g.scrim) g.scrim.style.opacity = '';
+  }
+  g = null;
+}, { passive: true });
 await new Promise(() => {});
 "#;
 
@@ -325,8 +335,12 @@ pub fn App() -> Element {
         let size = size.parse::<u32>().unwrap_or(0);
         let path = std::path::PathBuf::from(percent_decode(raw));
         let _ = art_pool().send(Box::new(move || {
-            let body = path
-                .starts_with(&core().paths.cache)
+            // Covers only: nothing outside the cache folder is ever served.
+            let inside = path.starts_with(&core().paths.cache)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir);
+            let body = inside
                 .then(|| match size {
                     0 => Some(path.clone()),
                     n => tecno_core::scanner::thumbnail(&path, n),

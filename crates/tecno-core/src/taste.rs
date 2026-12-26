@@ -347,7 +347,19 @@ pub fn local_feed(lib: &Library) -> LocalFeed {
     quick.extend(lib.most_played(6));
     let mut by_score: Vec<(f32, Track)> = all.iter().map(|t| (p.score(t), t.clone())).collect();
     by_score.sort_by(|a, b| b.0.total_cmp(&a.0));
-    quick.extend(by_score.iter().take(8).map(|(_, t)| t.clone()));
+    // At most two by the same artist, so a new library still gets a mixed start.
+    let mut per_artist: HashMap<String, usize> = HashMap::new();
+    quick.extend(
+        by_score
+            .iter()
+            .filter(|(_, t)| {
+                let n = per_artist.entry(artist_key(&t.artist)).or_default();
+                *n += 1;
+                *n <= 2
+            })
+            .take(8)
+            .map(|(_, t)| t.clone()),
+    );
     feed.quick = dedupe(quick)
         .into_iter()
         .filter(|t| !p.hidden.contains(&t.id))

@@ -51,12 +51,14 @@ pub struct Settings {
     pub reduce_effects: bool,
     /// Accent colour (hex).
     pub accent: String,
-    /// Dynamic Island over other apps (Android overlay). Off by default.
+    /// Floating player over other apps (Android overlay). Off by default.
     pub island_overlay: bool,
     /// Show short clips and sound effects in the library.
     pub show_clips: bool,
     /// Audio-reactive visualiser in the player.
     pub visualizer: bool,
+    /// Look up missing covers, names and lyrics in open music databases.
+    pub lookups: bool,
     /// Shake the phone twice to skip (Android).
     pub shake_skip: bool,
     /// Play every song at about the same loudness.
@@ -82,6 +84,7 @@ impl Default for Settings {
             island_overlay: false,
             show_clips: false,
             visualizer: true,
+            lookups: true,
             shake_skip: false,
             level: false,
             trim: false,
@@ -322,11 +325,12 @@ impl Core {
     }
 
     fn play_list(&self, tracks: &[Track], start: usize) {
-        let start_id = tracks.get(start).map(|t| t.id.clone());
-        let list: Vec<Track> = tracks.iter().filter_map(|t| self.playable(t)).collect();
-        let start = start_id
-            .and_then(|id| list.iter().position(|t| t.id == id))
-            .unwrap_or(0);
+        let list: Vec<Option<Track>> = tracks.iter().map(|t| self.playable(t)).collect();
+        // Songs that can't play right now are left out: start at the one asked
+        // for, or the first that can play after it.
+        let before = list.iter().take(start).flatten().count();
+        let list: Vec<Track> = list.into_iter().flatten().collect();
+        let start = if before < list.len() { before } else { 0 };
         if list.is_empty() {
             return;
         }
@@ -369,10 +373,10 @@ impl Core {
     }
 
     pub fn download(&self, t: &Track) -> Result<(), crate::downloads::DownloadError> {
-        self.downloads.enqueue_stream(&self.lib, t)
+        self.downloads.enqueue(&self.lib, t)
     }
 
-    /// Queues every streamed song in `tracks` that isn't saved yet. Returns
+    /// Queues every song in `tracks` that may be saved and isn't yet. Returns
     /// (queued, already saved or not downloadable).
     pub fn download_all(&self, tracks: &[Track]) -> (usize, usize) {
         let (mut queued, mut skipped) = (0, 0);
@@ -403,7 +407,8 @@ impl Core {
         {
             return crate::lyrics::parse(&s);
         }
-        crate::meta::lyrics(t, &self.lib, &self.paths.cache.join("lyrics"))
+        let online = self.settings().lookups;
+        crate::meta::lyrics(t, &self.lib, &self.paths.cache.join("lyrics"), online)
             .map(|s| crate::lyrics::parse(&s))
             .unwrap_or_default()
     }
@@ -705,8 +710,22 @@ impl Core {
         )
     }
 
+    /// Deletes cached lyrics and covers no song in the library uses.
     pub fn clear_cache(&self) {
-        let _ = std::fs::remove_dir_all(self.paths.cache.join("net"));
+        for dir in ["net", "lyrics"] {
+            let _ = std::fs::remove_dir_all(self.paths.cache.join(dir));
+        }
+        self.lib.forget_lyrics_lookups();
+        let used = self.lib.artwork_in_use();
+        for e in std::fs::read_dir(self.paths.art())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if !used.contains(e.path().to_string_lossy().as_ref()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
     }
 
     // ------------------------------------------------------------ session --
@@ -733,22 +752,18 @@ impl Core {
             self.player.send(Command::Shuffle(true));
         }
         let pos = s.pos.min(queue.len() - 1);
-        // Restore paused, without touching the network until the user presses play.
-        if queue[pos].is_remote() {
-            self.player.send(Command::PlayQueue {
-                tracks: queue,
-                start: pos,
-                position_ms: 0,
-                play: false,
-            });
+        // Restored paused: a stream stays unopened until the user presses play.
+        let position_ms = if queue[pos].is_live() {
+            0
         } else {
-            self.player.send(Command::PlayQueue {
-                tracks: queue,
-                start: pos,
-                position_ms: s.position_ms,
-                play: false,
-            });
-        }
+            s.position_ms
+        };
+        self.player.send(Command::PlayQueue {
+            tracks: queue,
+            start: pos,
+            position_ms,
+            play: false,
+        });
     }
 
     /// Turns how much of a song was heard into a taste signal.
@@ -780,7 +795,7 @@ impl Core {
                 loop {
                     let Some(c) = core.upgrade() else { return };
                     let mut wait = Duration::from_secs(60);
-                    if !Net::is_offline() && !c.is_scanning() {
+                    if c.settings().lookups && !Net::is_offline() && !c.is_scanning() {
                         let n = crate::meta::fix_library(&c.lib, &c.paths.art(), 6);
                         if n > 0 {
                             c.library_version.fetch_add(1, Ordering::Relaxed);
@@ -1018,6 +1033,63 @@ mod tests {
         assert!(calm.iter().all(|t| n(t) < 15), "{calm:?}");
         assert!(hard.iter().all(|t| n(t) > 14), "{hard:?}");
         assert_eq!(core.analysis_progress(), (30, 30));
+    }
+
+    #[test]
+    fn clearing_the_cache_keeps_covers_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(paths(dir.path())).unwrap();
+        let art = dir.path().join("cache/art");
+        std::fs::create_dir_all(&art).unwrap();
+        std::fs::create_dir_all(dir.path().join("cache/lyrics")).unwrap();
+        for f in ["art/used.jpg", "art/old.jpg", "lyrics/a.lrc"] {
+            std::fs::write(dir.path().join("cache").join(f), b"x").unwrap();
+        }
+        let mut t = Track::new("local:1", "a", "/x/a.mp3");
+        t.artwork = Some(art.join("used.jpg").to_string_lossy().into());
+        core.lib.upsert(&t, 1, 1).unwrap();
+        core.lib.mark_lookup("lyrics:a|b", true);
+        core.clear_cache();
+        assert!(art.join("used.jpg").exists());
+        assert!(!art.join("old.jpg").exists());
+        assert!(!dir.path().join("cache/lyrics/a.lrc").exists());
+        assert!(
+            !core.lib.lookup_done("lyrics:a|b"),
+            "lyrics can be found again"
+        );
+    }
+
+    #[test]
+    fn a_stream_plays_seeks_and_survives_a_dropped_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("s.wav");
+        crate::testutil::write_sine_wav(&wav, 44_100, 2, 5.0, 440.0);
+        let (url, hits) = crate::testutil::flaky_server(std::fs::read(&wav).unwrap());
+        let mut t = Track::new("audius:t", "stream", url);
+        t.source = Source::Online;
+        t.duration_ms = 5_000;
+        let core = Core::open(paths(dir.path())).unwrap();
+        // Restored paused: nothing is fetched until play.
+        core.player.send(Command::PlayQueue {
+            tracks: vec![t.clone()],
+            start: 0,
+            position_ms: 1_000,
+            play: false,
+        });
+        wait(&core, "waits at the saved spot", |s| {
+            s.state == PlayState::Paused && s.track.is_some() && s.position_ms == 1_000
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        core.player.send(Command::Toggle);
+        wait(&core, "plays from the saved spot", |s| {
+            s.state == PlayState::Playing && (1_000..2_500).contains(&s.position_ms)
+        });
+        core.player.send(Command::Seek(3_500));
+        wait(&core, "seeks", |s| {
+            s.state == PlayState::Playing && (3_500..4_900).contains(&s.position_ms)
+        });
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "one download, one resume");
     }
 
     /// Polls the player until `ok`, or fails after ten seconds.

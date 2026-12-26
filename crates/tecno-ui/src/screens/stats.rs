@@ -71,7 +71,7 @@ pub fn StatsView() -> Element {
         div { class: "stat-hero",
             b { "{s.minutes}" }
             p { if s.minutes == 1 { "minute of music" } else { "minutes of music" } }
-            p { "{s.plays} plays of {crate::components::songs(s.songs as usize)}"
+            p { if s.plays == 1 { "1 play" } else { "{s.plays} plays" } " of {crate::components::songs(s.songs as usize)}"
                 if s.streak > 1 { ", {s.streak} days in a row" } }
         }
         if s.plays > 0 {

@@ -314,6 +314,11 @@ pub struct Karaoke {
 }
 
 impl Karaoke {
+    pub fn reset(&mut self) {
+        self.lp = [0.0; 2];
+        self.hp = [0.0; 2];
+    }
+
     pub fn new(rate: u32) -> Self {
         let a = |hz: f32| 1.0 - (-2.0 * std::f32::consts::PI * hz / rate as f32).exp();
         Karaoke {

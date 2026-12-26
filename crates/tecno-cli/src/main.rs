@@ -113,7 +113,8 @@ fn main() -> anyhow::Result<()> {
             let lib = tecno_core::library::Library::open_in_memory()?;
             let mut t = tecno_core::Track::new("cli:x", title.as_str(), "/x");
             t.artist = artist.to_string();
-            let l = tecno_core::meta::lyrics(&t, &lib, &std::env::temp_dir().join("tm-lyrics"));
+            let l =
+                tecno_core::meta::lyrics(&t, &lib, &std::env::temp_dir().join("tm-lyrics"), true);
             println!(
                 "lyrics: {:?}",
                 l.map(|s| s.lines().take(2).collect::<Vec<_>>().join(" / "))

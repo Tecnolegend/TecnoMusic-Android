@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<!-- Generated from SECURITY.md by tools/site.py -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security | TecnoMusic for Android</title>
+<meta name="description" content="How to check that a TecnoMusic download is genuine, how the app is protected, and how to report a security problem.">
+<meta name="author" content="Tecnolegend">
+<meta name="theme-color" content="#000000">
+<link rel="canonical" href="https://tecnolegend.github.io/TecnoMusic-Android/security.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Security | TecnoMusic">
+<meta property="og:description" content="How to check that a TecnoMusic download is genuine, how the app is protected, and how to report a security problem.">
+<meta property="og:url" content="https://tecnolegend.github.io/TecnoMusic-Android/security.html">
+<meta property="og:image" content="https://tecnolegend.github.io/TecnoMusic-Android/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<header class="top"><a href="./" aria-label="TecnoMusic home"><img src="assets/logo.svg" alt="TecnoMusic" width="157" height="30"></a><nav aria-label="Main"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html" aria-current=page>Security</a><a class="keep" href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">Download</a></nav></header>
+<main class="doc">
+<h1 id="security">Security</h1>
+<h2 id="reporting-a-problem">Reporting a problem</h2>
+<p>Please report security problems privately:
+<a href="https://github.com/Tecnolegend/TecnoMusic-Android/security/advisories/new">Security → Report a vulnerability</a>.
+Include the version, the steps and what an attacker could do. Please don't open a public issue until a
+fix is out. TecnoMusic is maintained by one person, <a href="https://github.com/Tecnolegend">Tecnolegend</a>, so
+there is no guaranteed response time and no bounty.</p>
+<p>Only the <a href="https://github.com/Tecnolegend/TecnoMusic-Android/releases/latest">latest release</a> gets fixes.</p>
+<h2 id="checking-your-download">Checking your download</h2>
+<p>Install TecnoMusic only from this repository's releases page. Every APK is signed with the same key. Its
+certificate's SHA-256 fingerprint is:</p>
+<pre><code>8d92e3667bb3a5e3b450dd676e25ccc79c04e487c77f8919b699ec1d1bba77e4
+</code></pre>
+<p>Check it with Android's build tools:</p>
+<pre><code class="language-sh">apksigner verify --print-certs TecnoMusic-*.apk
+</code></pre>
+<p>Each release also lists the SHA-256 of its files. Android itself refuses an update that is signed with
+a different key, so once you have the real app, a fake one can't replace it.</p>
+<h2 id="how-the-app-is-protected">How the app is protected</h2>
+<ul>
+<li><strong>One way out.</strong> Every request made by the engine goes through one module,
+  <a href="https://github.com/Tecnolegend/TecnoMusic-Android/blob/main/crates/tecno-core/src/net.rs"><code>net.rs</code></a>, which refuses everything while the phone is offline. The
+  interface itself loads only cover images from the internet.</li>
+<li><strong>Encryption.</strong> Connections use HTTPS with certificate checks (rustls, Mozilla's root certificates).
+  The one exception is live radio: many stations only broadcast over plain HTTP, so someone on the
+  same network could see or alter that audio.</li>
+<li><strong>Untrusted input.</strong> Audio files, tags and server replies are read by memory-safe Rust code, with one
+  exception: Opus audio is decoded by the C library libopus. Replies have size limits, and stalled
+  connections time out.</li>
+<li><strong>Private storage.</strong> The library, history and downloads are in the app's private folder. Backups are
+  off.</li>
+<li><strong>Few entry points.</strong> Only the main screen is open to other apps. The playback service, the widget
+  and their buttons are not exported.</li>
+<li><strong>No remote code.</strong> The interface is part of the APK. The app loads no web pages or scripts from the
+  internet and does not update itself.</li>
+<li><strong>Small permission list.</strong> See <a href="privacy.html#permissions">PRIVACY.md</a>.</li>
+</ul>
+<h2 id="known-limits">Known limits</h2>
+<ul>
+<li>The Jamendo client ID is built into the app. It is masked, but anyone determined can extract it. It
+  identifies the app, not you, and gives no access to any account.</li>
+<li>The app has not had an independent security audit.</li>
+</ul>
+</main>
+<footer>
+  <nav aria-label="More"><a href="how-it-works.html">How it works</a><a href="privacy.html">Privacy</a><a href="security.html">Security</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android">Source code</a><a href="https://github.com/Tecnolegend/TecnoMusic-Android/issues">Report a problem</a></nav>
+  <p>Created and maintained by <a href="https://github.com/Tecnolegend" rel="author">Tecnolegend</a>. Code under the MIT licence. Screenshots show demo songs.</p>
+</footer>
+</body>
+</html>

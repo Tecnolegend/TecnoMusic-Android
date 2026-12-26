@@ -69,7 +69,9 @@ pub fn Detail(view: View) -> Element {
         tracks
             .read()
             .iter()
-            .filter(|t| t.is_remote() && !t.is_live() && !saved.contains(&t.id))
+            .filter(|t| {
+                t.is_remote() && t.download_allowed && !t.is_live() && !saved.contains(&t.id)
+            })
             .count()
     };
     rsx! {

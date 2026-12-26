@@ -11,7 +11,6 @@ keystore.properties
 /apps/tecnomusic/android-build/
 .DS_Store
 *.log
-/docs/design/preview/assets/
 /dist
 signing.properties
 /keys/

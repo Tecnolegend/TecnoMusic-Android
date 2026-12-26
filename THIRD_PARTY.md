@@ -1,7 +1,6 @@
 # Third-party components
 
-Direct dependencies and bundled assets, with their licences. A full transitive licence
-report (`cargo about`) and a `cargo deny` licence gate are planned.
+Direct dependencies and bundled assets, with their licences.
 
 ## Shipped in the app
 
@@ -51,15 +50,11 @@ offered only where the provider marks a track downloadable.
 | [resvg / usvg / tiny-skia](https://github.com/linebender/resvg) | 0.51 / 0.12 | Apache-2.0 OR MIT / BSD-3-Clause | Rendering SVG brand sources (`xtask`) |
 | [image](https://github.com/image-rs/image) | 0.25 | MIT OR Apache-2.0 | PNG/BMP encoding (`xtask`) |
 | [ico](https://github.com/mdsteele/rust-ico) | 0.6 | MIT | Windows `.ico` files (`xtask`) |
-| [base64](https://github.com/marshallpierce/rust-base64) | 0.23 | MIT OR Apache-2.0 | Embedding previews (`xtask`) |
+| [base64](https://github.com/marshallpierce/rust-base64) | 0.23 | MIT OR Apache-2.0 | Embedding images in generated SVG (`xtask`) |
 | [anyhow](https://github.com/dtolnay/anyhow) | 1.0 | MIT OR Apache-2.0 | Errors (`xtask`) |
-| [potrace](https://potrace.sourceforge.net/) | 1.16 | GPL-2.0-or-later | Vectorising the supplied logo (run as an external program; no code linked or shipped) |
-| [Pillow](https://python-pillow.org/) | 13 | MIT-CMU (HPND) | Logo vectoriser script |
-| [Playwright](https://playwright.dev/) | system | Apache-2.0 | Design-preview screenshots |
 | [dioxus-cli](https://github.com/DioxusLabs/dioxus) | 0.7.10 | MIT OR Apache-2.0 | Android/web bundling; its generated Gradle project uses AndroidX (Apache-2.0) |
 
-## Reused code and references
+## Reused code
 
-No third-party code has been copied into this repository. Spotify, Deezer, YouTube Music,
-Apple Music and the Dynamic Island references listed in the brief are studied for
-interaction patterns only.
+No third-party source code has been copied into this repository. Everything above is used as a
+dependency under its own licence.

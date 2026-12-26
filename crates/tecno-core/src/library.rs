@@ -437,6 +437,21 @@ impl Library {
         );
     }
 
+    /// Lets lyrics be looked up again (their cache was cleared).
+    pub fn forget_lyrics_lookups(&self) {
+        let _ = self
+            .conn
+            .lock()
+            .execute("DELETE FROM lookups WHERE key LIKE 'lyrics:%'", []);
+    }
+
+    /// Cover files the library points at.
+    pub fn artwork_in_use(&self) -> std::collections::HashSet<String> {
+        self.strings("SELECT artwork FROM tracks WHERE artwork IS NOT NULL", [])
+            .into_iter()
+            .collect()
+    }
+
     pub fn lookup_done(&self, key: &str) -> bool {
         self.conn
             .lock()

@@ -36,6 +36,10 @@ pub fn rescan(app: crate::state::AppState) {
         poll.cancel();
         scanning.set(None);
         app.refresh_library();
+        if !app.settings.peek().onboarded {
+            // The welcome screen is still up: don't talk over it.
+            return;
+        }
         app.toast(if r.added_or_updated > 0 {
             format!("Added {} songs", r.added_or_updated)
         } else {

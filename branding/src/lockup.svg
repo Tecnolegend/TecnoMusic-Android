@@ -1,6 +1,4 @@
-<!-- TecnoMusic full logo (symbol + wordmark, original layout), vectorised
-     from branding/source/tecnomusic-logo-original.png by tools/trace-logo.py.
-     #SYMBOL / #TECNO / #MUSIC are placeholder fills that xtask sets per variant. -->
+<!-- TecnoMusic logo source, by Tecnolegend. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1538 294" width="1538" height="294">
   <g fill="#SYMBOL" transform="translate(0 0)"><g transform="translate(-6 -6) scale(0.25)"><g transform="translate(0.000000,1224.000000) scale(0.100000,-0.100000)"><path d="M2870 11984 c-19 -8 -68 -19 -109 -24 -41 -6 -79 -14 -85 -19 -6 -5
 -37 -14 -69 -20 -32 -6 -70 -17 -85 -25 -15 -7 -54 -23 -87 -35 -33 -12 -71

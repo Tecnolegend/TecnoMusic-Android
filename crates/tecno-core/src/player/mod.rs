@@ -264,6 +264,93 @@ impl Active {
     }
 }
 
+/// Everything needed to open a track, movable to a helper thread.
+struct Recipe {
+    track: Track,
+    qpos: usize,
+    position_ms: u64,
+    rate: u32,
+    channels: usize,
+    speed: u32,
+    level: bool,
+    trim: bool,
+    cues: Arc<std::sync::OnceLock<CueLookup>>,
+}
+
+impl Recipe {
+    fn open(self) -> anyhow::Result<Active> {
+        let track = self.track;
+        let open = || TrackSource::open(&track, self.rate, self.channels, self.speed);
+        // Streaming hosts hiccup (a dead mirror behind a redirect, a reset
+        // connection): try a remote song a few times before giving up.
+        let mut opened = open();
+        for _ in 0..if track.is_remote() { 2 } else { 0 } {
+            if opened.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            opened = open();
+        }
+        let src = opened?;
+        let cue = (self.level || self.trim)
+            .then(|| self.cues.get().and_then(|f| f(&track.id)))
+            .flatten();
+        let mut a = Active {
+            src,
+            track,
+            qpos: self.qpos,
+            frames: 0,
+            speed: self.speed,
+            gain: cue.filter(|_| self.level).map_or(1.0, |c| c.gain),
+            end_ms: None,
+        };
+        let mut from = self.position_ms;
+        if let Some(c) = cue.filter(|_| self.trim) {
+            // Leave a natural tail; ignore gaps too short to notice.
+            let end = c.end_ms + 250;
+            if end + 400 < a.src.duration_ms {
+                a.end_ms = Some(end);
+            }
+            if from == 0 && c.start_ms > 400 {
+                from = c.start_ms - 80;
+            }
+        }
+        if from > 0 {
+            let at = a.src.seek(from);
+            a.frames = at * self.rate as u64 / self.speed.max(1) as u64;
+        }
+        Ok(a)
+    }
+
+    fn open_in_background(self) -> Opening {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (id, title, speed) = (self.track.id.clone(), self.track.title.clone(), self.speed);
+        let _ = std::thread::Builder::new()
+            .name("tm-open".into())
+            .spawn(move || {
+                let _ = tx.send(self.open());
+            });
+        Opening {
+            rx,
+            id,
+            title,
+            speed,
+            play: true,
+        }
+    }
+}
+
+/// A track being opened on a helper thread, so a slow server never blocks
+/// the controls or the song that is playing.
+struct Opening {
+    rx: Receiver<anyhow::Result<Active>>,
+    id: String,
+    title: String,
+    speed: u32,
+    /// Start playing once it is open.
+    play: bool,
+}
+
 struct Segment {
     /// Ring frame index where this track starts being heard.
     start: u64,
@@ -292,6 +379,14 @@ struct Engine {
     segments: VecDeque<Segment>,
     cur: Option<Active>,
     next: Option<Active>,
+    /// The current track, still being opened.
+    opening: Option<Opening>,
+    /// The next track, still being opened.
+    preopening: Option<Opening>,
+    /// A next track that failed to open: not tried again until its turn.
+    bad_next: Option<String>,
+    /// When to look for an audio device again after losing it.
+    retry_output: Option<Instant>,
     /// Crossfade progress in frames, while mixing.
     xf_pos: Option<u64>,
     crossfade_ms: u32,
@@ -345,6 +440,10 @@ impl Engine {
             segments: VecDeque::new(),
             cur: None,
             next: None,
+            opening: None,
+            preopening: None,
+            bad_next: None,
+            retry_output: None,
             xf_pos: None,
             crossfade_ms: 0,
             gapless: true,
@@ -373,7 +472,10 @@ impl Engine {
             let busy = self.wants_data() && self.ring.slots() >= CHUNK_FRAMES * self.out.channels;
             let timeout = if busy {
                 Duration::ZERO
-            } else if self.state == PlayState::Playing {
+            } else if self.state == PlayState::Playing
+                || self.opening.is_some()
+                || self.preopening.is_some()
+            {
                 Duration::from_millis(20)
             } else {
                 // Nothing moves while paused; commands wake the thread at once.
@@ -392,6 +494,7 @@ impl Engine {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            self.poll_opening();
             self.fill();
             self.housekeeping();
             self.publish();
@@ -399,7 +502,8 @@ impl Engine {
     }
 
     fn wants_data(&self) -> bool {
-        self.cur.is_some()
+        self.cur.as_ref().is_some_and(|c| !c.src.starving())
+            && self.opening.is_none()
             && !self.ending
             && matches!(self.state, PlayState::Playing | PlayState::Paused)
     }
@@ -422,11 +526,18 @@ impl Engine {
         if self
             .next
             .as_ref()
-            .map(|n| Some(n.track.id.clone()) != want)
+            .map(|n| Some(&n.track.id) != want.as_ref())
             .unwrap_or(false)
         {
             self.next = None;
             self.xf_pos = None;
+        }
+        if self
+            .preopening
+            .as_ref()
+            .is_some_and(|p| Some(&p.id) != want.as_ref())
+        {
+            self.preopening = None;
         }
     }
 
@@ -445,14 +556,14 @@ impl Engine {
             Command::Play => self.resume(),
             Command::Pause => self.pause(),
             Command::Toggle => {
-                if self.state == PlayState::Playing {
+                if matches!(self.state, PlayState::Playing | PlayState::Loading) {
                     self.pause()
                 } else {
                     self.resume()
                 }
             }
             Command::Next => {
-                let play = self.state != PlayState::Paused;
+                let play = self.wants_play();
                 self.sync_queue_to_heard();
                 if self.queue.advance(true).is_some() {
                     self.load_current(0, play);
@@ -460,7 +571,7 @@ impl Engine {
             }
             Command::Previous => {
                 let (pos, _) = self.heard();
-                let play = self.state != PlayState::Paused;
+                let play = self.wants_play();
                 self.sync_queue_to_heard();
                 // Past 3 s, Previous restarts the track; otherwise it goes back.
                 if pos > 3000 || self.queue.previous().is_some() {
@@ -468,7 +579,7 @@ impl Engine {
                 }
             }
             Command::Seek(ms) => {
-                let play = self.state != PlayState::Paused;
+                let play = self.wants_play();
                 self.sync_queue_to_heard();
                 self.load_current(ms, play);
             }
@@ -494,7 +605,7 @@ impl Engine {
                 self.queue.remove(pos);
                 self.queue_changed();
                 if removing_current {
-                    let play = self.state == PlayState::Playing;
+                    let play = self.state != PlayState::Stopped && self.wants_play();
                     if self.queue.is_empty() {
                         self.stop();
                     } else {
@@ -529,7 +640,7 @@ impl Engine {
                 // A new speed needs a new resampler: reopen where the listener is.
                 if respeed && self.cur.is_some() {
                     let (pos, _) = self.heard();
-                    let play = self.state == PlayState::Playing;
+                    let play = self.wants_play();
                     self.sync_queue_to_heard();
                     self.load_current(pos, play);
                 } else {
@@ -565,7 +676,18 @@ impl Engine {
         }
     }
 
+    /// Should whatever is loaded next start playing?
+    fn wants_play(&self) -> bool {
+        match &self.opening {
+            Some(o) => o.play,
+            None => self.state != PlayState::Paused,
+        }
+    }
+
     fn pause(&mut self) {
+        if let Some(o) = &mut self.opening {
+            o.play = false;
+        }
         if matches!(self.state, PlayState::Playing | PlayState::Loading) {
             self.state = PlayState::Paused;
             self.shared.paused.store(true, Ordering::Release);
@@ -574,9 +696,17 @@ impl Engine {
     }
 
     fn resume(&mut self) {
+        if let Some(o) = &mut self.opening {
+            o.play = true;
+            self.state = PlayState::Loading;
+            self.paused_since = None;
+            return;
+        }
         if self.cur.is_none() {
             if self.queue.current().is_some() {
-                self.load_current(0, true);
+                let from = self.segments.front().map_or(0, |s| s.offset_ms);
+                self.failures = 0;
+                self.load_current(from, true);
             }
             return;
         }
@@ -595,6 +725,9 @@ impl Engine {
         self.shared.spectrum.clear();
         self.cur = None;
         self.next = None;
+        self.opening = None;
+        self.preopening = None;
+        self.failures = 0;
         self.xf_pos = None;
         self.segments.clear();
         self.state = PlayState::Stopped;
@@ -605,53 +738,29 @@ impl Engine {
         self.written = 0;
     }
 
-    fn open(&mut self, track: &Track, qpos: usize) -> Option<Active> {
-        let speed = self.effects.speed_permille();
-        // Streaming hosts hiccup (a dead mirror behind a redirect, a reset
-        // connection): try a remote song a few times before giving up.
-        let tries = if track.is_remote() { 3 } else { 1 };
-        let mut opened = TrackSource::open(track, self.out.rate, self.out.channels, speed);
-        for _ in 1..tries {
-            if opened.is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(350));
-            opened = TrackSource::open(track, self.out.rate, self.out.channels, speed);
+    fn recipe(&self, track: &Track, qpos: usize, position_ms: u64) -> Recipe {
+        Recipe {
+            track: track.clone(),
+            qpos,
+            position_ms,
+            rate: self.out.rate,
+            channels: self.out.channels,
+            speed: self.effects.speed_permille(),
+            level: self.level,
+            trim: self.trim,
+            cues: Arc::clone(&self.cues),
         }
-        match opened {
-            Ok(src) => {
+    }
+
+    fn opened(&mut self, title: &str, r: anyhow::Result<Active>) -> Option<Active> {
+        match r {
+            Ok(a) => {
                 self.failures = 0;
-                let cue = (self.level || self.trim)
-                    .then(|| self.cues.get().and_then(|f| f(&track.id)))
-                    .flatten();
-                let mut a = Active {
-                    src,
-                    track: track.clone(),
-                    qpos,
-                    frames: 0,
-                    speed,
-                    gain: cue.filter(|_| self.level).map_or(1.0, |c| c.gain),
-                    end_ms: None,
-                };
-                if let Some(c) = cue.filter(|_| self.trim) {
-                    // Leave a natural tail; ignore gaps too short to notice.
-                    let end = c.end_ms + 250;
-                    if end + 400 < a.src.duration_ms {
-                        a.end_ms = Some(end);
-                    }
-                    if c.start_ms > 400 {
-                        let at = a.src.seek(c.start_ms - 80);
-                        a.frames = at * self.out.rate as u64 / speed.max(1) as u64;
-                    }
-                }
                 Some(a)
             }
             Err(e) => {
                 self.failures += 1;
-                self.set_error(format!(
-                    "Couldn't play \u{201c}{}\u{201d}: {e}",
-                    track.title
-                ));
+                self.set_error(format!("Couldn't play \u{201c}{title}\u{201d}: {e}"));
                 None
             }
         }
@@ -664,35 +773,76 @@ impl Engine {
         self.gen_sent += 1;
         self.written = 0;
         self.segments.clear();
-        self.next = None;
-        self.xf_pos = None;
+        // Skipping to a track that was opened ahead of time starts at once.
+        let mixing = self.xf_pos.take().is_some();
+        let mut ready = self.next.take().filter(|_| !mixing && position_ms == 0);
+        let mut coming = self.preopening.take().filter(|_| position_ms == 0);
+        self.opening = None;
+        self.bad_next = None;
         self.ending = false;
         self.eq.reset();
         self.reverb.reset();
         self.bass.reset();
         self.spatial.reset();
+        self.karaoke.reset();
         self.state = PlayState::Loading;
         self.publish();
+        let speed = self.effects.speed_permille();
         loop {
             let Some(track) = self.queue.current().cloned() else {
                 self.stop();
                 return;
             };
             let qpos = self.queue.current_pos().unwrap_or(0);
-            if let Some(mut a) = self.open(&track, qpos) {
-                let mut offset = a.position_ms(self.rate());
-                if position_ms > 0 {
-                    offset = a.src.seek(position_ms);
-                    a.frames = offset * self.rate() as u64 / a.speed.max(1) as u64;
+            let ready = ready
+                .take()
+                .filter(|a| a.track.id == track.id && a.speed == speed);
+            if ready.is_none() && track.is_remote() {
+                let same = self.cur.as_ref().is_some_and(|c| c.track.id == track.id);
+                if !play && !same {
+                    // Nobody is listening yet: opened when play is pressed.
+                    self.cur = None;
+                    self.segments.push_back(Segment {
+                        start: 0,
+                        track,
+                        qpos,
+                        offset_ms: position_ms,
+                    });
+                    self.state = PlayState::Paused;
+                    self.paused_since = Some(Instant::now());
+                    self.shared.paused.store(true, Ordering::Release);
+                    return;
                 }
+                // The old track stays open until then: a seek shares its data.
+                let mut o = coming
+                    .take()
+                    .filter(|o| o.id == track.id && o.speed == speed)
+                    .unwrap_or_else(|| self.recipe(&track, qpos, position_ms).open_in_background());
+                o.play = play;
+                self.opening = Some(o);
                 self.segments.push_back(Segment {
                     start: 0,
                     track,
                     qpos,
-                    offset_ms: offset,
+                    offset_ms: position_ms,
                 });
-                self.cur = Some(a);
-                break;
+                if !play {
+                    self.state = PlayState::Paused;
+                    self.paused_since = Some(Instant::now());
+                    self.shared.paused.store(true, Ordering::Release);
+                }
+                return;
+            }
+            let active = match ready {
+                Some(a) => Some(a),
+                None => {
+                    let r = self.recipe(&track, qpos, position_ms).open();
+                    self.opened(&track.title, r)
+                }
+            };
+            if let Some(a) = active {
+                self.begin(a, qpos, play);
+                return;
             }
             // Skip unplayable tracks, but don't spin through a broken queue.
             if self.failures >= 5 || self.queue.advance(true).is_none() {
@@ -700,6 +850,21 @@ impl Engine {
                 return;
             }
         }
+    }
+
+    /// Makes `a` the current track, heard from the next sample written.
+    fn begin(&mut self, mut a: Active, qpos: usize, play: bool) {
+        a.qpos = qpos;
+        if self.written == 0 {
+            self.segments.clear();
+        }
+        self.segments.push_back(Segment {
+            start: self.written,
+            track: a.track.clone(),
+            qpos,
+            offset_ms: a.position_ms(self.rate()),
+        });
+        self.cur = Some(a);
         if play {
             self.state = PlayState::Playing;
             self.paused_since = None;
@@ -712,9 +877,39 @@ impl Engine {
         }
     }
 
+    /// Picks up tracks that helper threads have finished opening.
+    fn poll_opening(&mut self) {
+        if let Some(r) = self.preopening.as_ref().and_then(|p| p.rx.try_recv().ok())
+            && let Some(p) = self.preopening.take()
+        {
+            match r {
+                Ok(a) => self.next = Some(a),
+                // Reported when its turn comes, if it still fails then.
+                Err(_) => self.bad_next = Some(p.id),
+            }
+        }
+        if let Some(r) = self.opening.as_ref().and_then(|o| o.rx.try_recv().ok())
+            && let Some(o) = self.opening.take()
+        {
+            match self.opened(&o.title, r) {
+                Some(a) => {
+                    let qpos = self.queue.current_pos().unwrap_or(0);
+                    self.begin(a, qpos, o.play);
+                }
+                None if self.failures < 5 && self.queue.advance(true).is_some() => {
+                    self.load_current(0, o.play)
+                }
+                None => self.stop(),
+            }
+        }
+    }
+
     /// Opens the next track ahead of time when the current one nears its end.
     fn maybe_preopen(&mut self) {
-        if self.next.is_some() || (!self.gapless && self.crossfade_ms == 0) {
+        if self.next.is_some()
+            || self.preopening.is_some()
+            || (!self.gapless && self.crossfade_ms == 0)
+        {
             return;
         }
         // A live station has no end to prepare for.
@@ -729,12 +924,53 @@ impl Engine {
         let Some(next) = self.queue.peek_next().cloned() else {
             return;
         };
+        if self.bad_next.as_ref() == Some(&next.id) {
+            return;
+        }
         let qpos = match self.queue.current_pos() {
             Some(p) if self.queue.repeat == Repeat::One => p,
             Some(p) if p + 1 < self.queue.len() => p + 1,
             _ => 0,
         };
-        self.next = self.open(&next, qpos);
+        self.preopening = Some(self.recipe(&next, qpos, 0).open_in_background());
+    }
+
+    /// The audio device went away: opens the new default one and carries on
+    /// from what was being heard.
+    fn replace_output(&mut self) {
+        let pos = if self.ending { 0 } else { self.heard().0 };
+        let play = self.wants_play();
+        self.sync_queue_to_heard();
+        let (out, ring) = Output::open(Arc::clone(&self.shared));
+        // The old stream must be gone before the counters are read.
+        drop(std::mem::replace(&mut self.out, out));
+        self.ring = ring;
+        self.gen_sent = self.shared.ring_gen.load(Ordering::Acquire);
+        self.shared.consumed.store(0, Ordering::Release);
+        self.shared.device_lost.store(false, Ordering::Release);
+        self.written = 0;
+        let eq = self.eq.settings().clone();
+        self.eq = Equalizer::new(self.out.rate, self.out.channels);
+        self.eq.set(eq);
+        self.reverb = Reverb::new(self.out.rate, self.out.channels);
+        self.reverb.set_mix(self.effects.reverb);
+        self.bass = BassBoost::new(self.out.rate, self.out.channels);
+        self.bass.set(self.effects.bass);
+        self.spatial = Spatial::new(self.out.rate);
+        self.spatial.set(self.effects.spatial);
+        self.karaoke = Karaoke::new(self.out.rate);
+        self.karaoke.set(self.effects.karaoke);
+        self.status.lock().output = self.out.description.clone();
+        self.retry_output = self
+            .out
+            .is_silent()
+            .then(|| Instant::now() + Duration::from_secs(3));
+        // Tracks opened for the old device may have the wrong sample rate.
+        self.next = None;
+        self.preopening = None;
+        if self.cur.is_some() || self.opening.is_some() {
+            self.load_current(pos, play);
+        }
     }
 
     fn fill(&mut self) {
@@ -746,7 +982,7 @@ impl Engine {
         while budget > 0 && self.ring.slots() >= CHUNK_FRAMES * ch {
             budget -= 1;
             self.maybe_preopen();
-            if !self.produce_chunk() {
+            if !self.wants_data() || !self.produce_chunk() {
                 break;
             }
         }
@@ -822,23 +1058,39 @@ impl Engine {
             // in the same chunk, so there is no gap.
             let produced = self.buf.len() / ch;
             let ended_at = self.written + produced as u64;
-            let following = if self.gapless || self.crossfade_ms > 0 {
-                self.next.take()
-            } else {
-                None
-            };
-            let following = match following {
-                Some(n) => {
-                    self.queue.advance(false);
-                    Some(n)
-                }
-                None => match self.queue.advance(false).cloned() {
-                    Some(t) => {
-                        let qpos = self.queue.current_pos().unwrap_or(0);
-                        self.open(&t, qpos)
+            let ahead = self.next.take();
+            let pending = self.preopening.take();
+            self.bad_next = None;
+            let following = match (self.queue.advance(false).cloned(), ahead) {
+                (None, _) => None,
+                (Some(_), Some(n)) => Some(n),
+                (Some(t), None) => {
+                    let qpos = self.queue.current_pos().unwrap_or(0);
+                    let o = match pending {
+                        Some(o) => Some(o),
+                        None if t.is_remote() => {
+                            Some(self.recipe(&t, qpos, 0).open_in_background())
+                        }
+                        None => None,
+                    };
+                    match o {
+                        Some(o) if t.is_remote() => {
+                            // Not here yet: what is left plays out meanwhile.
+                            self.opening = Some(o);
+                            self.push_buf();
+                            self.state = PlayState::Loading;
+                            return false;
+                        }
+                        Some(o) => {
+                            let r = o.rx.recv().unwrap_or_else(|e| Err(e.into()));
+                            self.opened(&t.title, r)
+                        }
+                        None => {
+                            let r = self.recipe(&t, qpos, 0).open();
+                            self.opened(&t.title, r)
+                        }
                     }
-                    None => None,
-                },
+                }
             };
             match following {
                 Some(mut n) => {
@@ -851,6 +1103,12 @@ impl Engine {
                     });
                     n.read(&mut self.buf, want, rate);
                     self.cur = Some(n);
+                }
+                None if self.failures > 0
+                    && self.failures < 5
+                    && self.queue.peek_next().is_some() =>
+                {
+                    // That one can't be played: the next round tries the one after.
                 }
                 None => {
                     // End of the queue.
@@ -866,6 +1124,9 @@ impl Engine {
     }
 
     fn push_buf(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
         if self.shared.spectrum.enabled() {
             let bands = spectrum::analyze(&self.buf, self.out.channels, self.out.rate);
             self.shared.spectrum.push(self.written, bands);
@@ -924,6 +1185,11 @@ impl Engine {
 
     fn housekeeping(&mut self) {
         self.out.collect_garbage();
+        if self.shared.device_lost.load(Ordering::Acquire)
+            || self.retry_output.is_some_and(|at| Instant::now() >= at)
+        {
+            self.replace_output();
+        }
         // Drop segments the listener has moved past.
         let consumed = self.consumed();
         while self.segments.len() > 1 && self.segments[1].start <= consumed {
@@ -973,8 +1239,17 @@ impl Engine {
             (_, Some(t)) => t.duration_ms as u64,
             _ => 0,
         };
+        // Waiting for the network with nothing left to hear.
+        let buffering = self.state == PlayState::Playing
+            && !self.ending
+            && self.consumed() >= self.written
+            && self.cur.as_ref().is_some_and(|c| c.src.starving());
         let mut s = self.status.lock();
-        s.state = self.state;
+        s.state = if buffering {
+            PlayState::Loading
+        } else {
+            self.state
+        };
         s.position_ms = if self.ending && self.state != PlayState::Playing {
             0
         } else {

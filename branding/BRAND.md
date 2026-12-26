@@ -4,21 +4,19 @@
 
 ## The mark
 
-The production logo is the one supplied by the owner (`source/tecnomusic-logo-original.png`):
-a red play shape whose cut-out forms a music note, the note's flag and stem reading as a **T**
+A red play shape whose cut-out forms a music note, the note's flag and stem reading as a **T**
 for Tecno, next to the **TecnoMusic** wordmark ("Tecno" white, "Music" red).
 
-The raster original is vectorised by `tools/trace-logo.py` into `src/glyph-tecno.svg`,
-`src/wordmark.svg` and `src/lockup.svg`. **Every** file under `branding/` and
-`docs/design/logo-options.png` is generated from those sources by:
+The sources are the SVG files in `src/`. Every other file under `branding/` is generated:
 
 ```sh
-python3 tools/trace-logo.py   # only when the source logo changes (needs Pillow + potrace)
-cargo xtask brand             # regenerate every SVG/PNG/ICO/BMP/XML
+cargo xtask brand   # regenerate every SVG/PNG/ICO/BMP/XML
 ```
 
-Never edit exported files by hand. To replace the logo, drop a new PNG into `source/`
-(red mark + white/red wordmark on black, as now) and run both commands.
+Never edit exported files by hand.
+
+The TecnoMusic name and logo belong to Tecnolegend and are not covered by the MIT licence of the
+code. If you publish a fork, please use your own name and logo.
 
 ## Colours
 
@@ -46,7 +44,7 @@ Never edit exported files by hand. To replace the logo, drop a new PNG into `sou
 | `export/windows/` | `tecnomusic.ico` (16–256), `tray.ico`, mono tray icons, NSIS/Inno installer BMPs |
 | `export/web/` | favicons, PWA icons, `apple-touch-icon.png`, `og-image.png` |
 | `export/app/splash.svg` | In-app launch animation: the mark sweeps in, then pulses once |
-| `export/app/island-loader.svg` | Dynamic Island loader |
+| `export/app/island-loader.svg` | Floating-player loader |
 | `export/readme-banner.png` | README header |
 | `alternatives/` | White-on-red icon variant and the three exploration concepts (T-Wave, T-Pulse, T-Orbit) |
 

@@ -2,7 +2,7 @@
 //! as `Source::Downloaded`. Refuses any track whose provider does not allow it.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
 use crate::model::{Source, Track, fnv1a};
-use crate::net::{Net, NetError};
+use crate::net::{Net, NetError, STALL};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum JobState {
@@ -89,27 +89,17 @@ impl Downloads {
         {
             return Err(DownloadError::Exists);
         }
-        self.jobs.lock().push_back(Job {
-            track: t.clone(),
-            state: JobState::Queued,
-        });
+        {
+            let mut jobs = self.jobs.lock();
+            // Trying again replaces the failed attempt.
+            jobs.retain(|j| j.track.id != t.id);
+            jobs.push_back(Job {
+                track: t.clone(),
+                state: JobState::Queued,
+            });
+        }
         let _ = self.tx.send(t.clone());
         Ok(())
-    }
-
-    /// Queues a streamed song for offline listening. Where the catalogue
-    /// offers no separate download file, the song's own stream is saved. For
-    /// private use: the app keeps the licence shown with each song.
-    pub fn enqueue_stream(&self, lib: &Library, t: &Track) -> Result<(), DownloadError> {
-        if t.is_live() || !t.is_remote() {
-            return Err(DownloadError::NotAllowed);
-        }
-        let mut t = t.clone();
-        if !t.download_allowed || t.download_url.is_none() {
-            t.download_url = Some(t.location.clone());
-            t.download_allowed = true;
-        }
-        self.enqueue(lib, &t)
     }
 
     pub fn jobs(&self) -> Vec<Job> {
@@ -185,6 +175,56 @@ fn safe_name(s: &str) -> String {
     cleaned.trim().chars().take(80).collect()
 }
 
+/// Copies `url` to `tmp`, resuming a dropped connection. Returns the first bytes.
+fn save(
+    url: &str,
+    tmp: &Path,
+    progress: &mut impl FnMut(u64, Option<u64>),
+) -> anyhow::Result<Vec<u8>> {
+    let (mut chunks, total) = Net::get_chunks(url, 0)?;
+    let mut out = std::fs::File::create(tmp)?;
+    let mut done = 0u64;
+    let mut head = Vec::new();
+    let mut tries = 0u64;
+    loop {
+        if Net::is_offline() {
+            return Err(NetError::Offline.into());
+        }
+        let why = match chunks.recv_timeout(STALL) {
+            Ok(Ok(b)) if b.is_empty() => match total {
+                Some(t) if done < t => "the connection was lost".to_string(),
+                _ => break,
+            },
+            Ok(Ok(b)) => {
+                if head.len() < 16 {
+                    head.extend_from_slice(&b[..b.len().min(16)]);
+                }
+                out.write_all(&b)?;
+                done += b.len() as u64;
+                tries = 0;
+                progress(done, total);
+                continue;
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "the connection was lost".into(),
+        };
+        loop {
+            tries += 1;
+            if tries > 5 || Net::is_offline() {
+                anyhow::bail!("{why}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500 * tries));
+            if let Ok((c, _)) = Net::get_chunks(url, done) {
+                chunks = c;
+                break;
+            }
+        }
+    }
+    anyhow::ensure!(done > 0, "the server sent an empty file");
+    out.sync_all()?;
+    Ok(head)
+}
+
 fn fetch(
     t: &Track,
     dir: &Path,
@@ -195,30 +235,14 @@ fn fetch(
     let provider = t.provider.map(|p| p.as_str()).unwrap_or("other");
     let folder = dir.join(provider);
     std::fs::create_dir_all(&folder)?;
-    let (mut reader, total) = Net::get_reader(url)?;
     let tmp = folder.join(format!(".{:016x}.part", fnv1a(t.id.as_bytes())));
-    let mut out = std::fs::File::create(&tmp)?;
-    let mut buf = vec![0u8; 128 * 1024];
-    let mut done = 0u64;
-    let mut head = Vec::new();
-    loop {
-        if Net::is_offline() {
+    let head = match save(url, &tmp, &mut progress) {
+        Ok(h) => h,
+        Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            return Err(NetError::Offline.into());
+            return Err(e);
         }
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        if head.len() < 16 {
-            head.extend_from_slice(&buf[..n.min(16)]);
-        }
-        out.write_all(&buf[..n])?;
-        done += n as u64;
-        progress(done, total);
-    }
-    out.sync_all()?;
-    drop(out);
+    };
     let ext = sniff_ext(&head);
     let file = folder.join(format!(
         "{} - {} [{:08x}].{ext}",
@@ -284,25 +308,24 @@ mod tests {
     }
 
     #[test]
-    fn any_streamed_song_can_be_saved_but_not_radio() {
-        let lib = Arc::new(Library::open_in_memory().unwrap());
+    fn a_dropped_download_resumes_and_leaves_no_partial_file() {
+        let body: Vec<u8> = (0..400_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let (url, hits) = crate::testutil::flaky_server(body.clone());
         let dir = tempfile::tempdir().unwrap();
-        let d = Downloads::start(
-            Arc::clone(&lib),
-            dir.path().join("dl"),
-            dir.path().join("art"),
+        let mut t = Track::new("jamendo:9", "Song", url.clone());
+        t.download_allowed = true;
+        t.download_url = Some(url);
+        let saved = fetch(&t, dir.path(), dir.path(), |_, _| {}).unwrap();
+        assert!(std::fs::read(&saved.location).unwrap() == body);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // A server that is not there: an error, and nothing left behind.
+        t.id = "jamendo:10".into();
+        t.download_url = Some("http://127.0.0.1:9/x".into());
+        assert!(fetch(&t, dir.path(), dir.path(), |_, _| {}).is_err());
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("other")).unwrap().count(),
+            1
         );
-        let mut t = Track::new("jamendo:2", "y", "https://example.invalid/stream");
-        t.download_allowed = false;
-        assert!(d.enqueue_stream(&lib, &t).is_ok());
-        assert_eq!(d.jobs().len(), 1);
-        let radio = Track::new("radio:x", "FM", "https://example.invalid/live");
-        assert!(matches!(
-            d.enqueue_stream(&lib, &radio),
-            Err(DownloadError::NotAllowed)
-        ));
-        let local = Track::new("local:1", "l", "/music/a.mp3");
-        assert!(d.enqueue_stream(&lib, &local).is_err());
     }
 
     #[test]

@@ -236,7 +236,11 @@ fn top_artists() -> Vec<Group> {
 #[component]
 fn FeedShelf(shelf: Shelf) -> Element {
     let app = use_app();
-    let tracks = use_signal(|| shelf.tracks.clone());
+    let mut tracks = use_signal(|| shelf.tracks.clone());
+    // The same shelf can come back with other songs.
+    if *tracks.peek() != shelf.tracks {
+        tracks.set(shelf.tracks.clone());
+    }
     let title = shelf.title.clone();
     let all = shelf.tracks.clone();
     rsx! {

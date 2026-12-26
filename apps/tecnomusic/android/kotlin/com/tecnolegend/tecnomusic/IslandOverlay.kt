@@ -25,7 +25,7 @@ import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * The Dynamic Island over other apps: a small black pill at the top of the
+ * The Floating player over other apps: a small black pill at the top of the
  * screen with the artwork, the title, play/pause and next, and a hairline of
  * progress. Off by default; shown only while the setting is on, the overlay
  * permission is granted, a track is loaded and TecnoMusic is not on screen.

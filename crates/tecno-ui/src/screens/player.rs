@@ -16,8 +16,9 @@ fn send(cmd: Command) {
 fn PlayPause(big: bool) -> Element {
     let app = use_app();
     let st = app.status.read();
-    let playing = st.state == PlayState::Playing;
     let loading = st.state == PlayState::Loading;
+    // Tapping while a stream loads pauses it.
+    let playing = loading || st.state == PlayState::Playing;
     rsx! {
         button {
             class: if big { "play-btn press" } else { "icon-btn press" },

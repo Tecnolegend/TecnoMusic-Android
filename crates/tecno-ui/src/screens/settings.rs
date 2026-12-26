@@ -96,12 +96,16 @@ pub fn Settings() -> Element {
                     div { b { "Show short clips" } small { "Voice notes and sound effects" } }
                     Switch { on: s.show_clips, label: "Show short clips", onchange: move |on| app.update_settings(|x| x.show_clips = on) }
                 }
+                div { class: "set",
+                    div { b { "Find covers and lyrics" } small { "Looks up song names in open music databases" } }
+                    Switch { on: s.lookups, label: "Find covers and lyrics", onchange: move |on| app.update_settings(|x| x.lookups = on) }
+                }
                 button { class: "set", onclick: move |_| app.push(View::Downloads),
                     div { b { "Downloads" } small { "{songs(saved as usize)} saved on this phone" } }
                     Ico { icon: Icon::Download }
                 }
                 div { class: "set",
-                    div { b { "Clear cache" } small { "Covers and lyrics. Downloads stay." } }
+                    div { b { "Clear cache" } small { "Saved lyrics and unused covers. Downloads stay." } }
                     button { class: "btn ghost press", onclick: move |_| { core().clear_cache(); app.refresh_library(); app.toast("Cache cleared"); }, "Clear" }
                 }
             }
@@ -153,7 +157,7 @@ pub fn Settings() -> Element {
                     Ico { icon: Icon::Info }
                 }
             }
-            div { class: "about", "© 2026 Tecnolegend. Open source under the MIT licence." }
+            div { class: "about", "Made and maintained by Tecnolegend. Open source under the MIT licence." }
         }
     }
 }

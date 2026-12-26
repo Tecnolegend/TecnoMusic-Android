@@ -37,7 +37,7 @@ jobs:
       - name: brand assets are up to date
         run: |
           cargo xtask brand
-          git diff --exit-code --stat -- branding docs/design/logo-options.png crates/tecno-ui/assets
+          git diff --exit-code --stat -- branding crates/tecno-ui/assets
 
   android:
     needs: check

@@ -3,9 +3,9 @@
 //! makes zero network requests" holds by construction.
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use symphonia::core::io::MediaSource;
 
@@ -86,6 +86,10 @@ impl Net {
             req = req.header("Range", &format!("bytes={offset}-"));
         }
         let resp = req.call().map_err(|e| NetError::Http(e.to_string()))?;
+        // A server that ignores Range would start over from the first byte.
+        if offset > 0 && resp.status().as_u16() != 206 {
+            return Err(NetError::Http("the server can't resume".into()));
+        }
         let len = resp
             .headers()
             .get("content-length")
@@ -93,6 +97,37 @@ impl Net {
             .and_then(|v| v.parse::<u64>().ok());
         let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
         Ok((Box::new(reader), len))
+    }
+
+    /// Reads `url` from `offset` on a helper thread, so the caller can give up
+    /// on a connection that has gone quiet. An empty chunk marks the end.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn get_chunks(
+        url: &str,
+        offset: u64,
+    ) -> NetResult<(
+        crossbeam_channel::Receiver<io::Result<Vec<u8>>>,
+        Option<u64>,
+    )> {
+        let (mut r, len) = Self::get_reader_from(url, offset)?;
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        std::thread::Builder::new()
+            .name("tm-fetch".into())
+            .spawn(move || {
+                loop {
+                    let mut buf = vec![0u8; 128 * 1024];
+                    let got = r.read(&mut buf).map(|n| {
+                        buf.truncate(n);
+                        buf
+                    });
+                    let last = got.as_ref().map_or(true, |b| b.is_empty());
+                    if tx.send(got).is_err() || last {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        Ok((rx, len))
     }
 
     /// Download to bytes (artwork, small files).
@@ -121,78 +156,183 @@ pub fn enc(s: &str) -> String {
     out
 }
 
+/// Without a single byte for this long, a connection counts as lost.
+pub(crate) const STALL: Duration = Duration::from_secs(30);
+/// Never trust a server's length with more memory than this up front.
+const MAX_RESERVE: u64 = 32 << 20;
+/// Bytes that must be ready before decoding, so reads don't block.
+const HTTP_READY: u64 = 48 * 1024;
+const LIVE_READY: usize = 16 * 1024;
+
+/// True while a stream has too little data to decode without waiting.
+pub type Starving = Box<dyn Fn() -> bool + Send>;
+
 /// Progressive HTTP source for streaming playback: a background thread fills an
 /// in-memory buffer while the decoder reads; reads past the downloaded range
-/// block until the bytes arrive. Seekable once the length is known.
+/// block until the bytes arrive. Seekable once the length is known. Opening a
+/// URL that is still being played (a seek) shares its buffer.
 pub struct HttpSource {
-    shared: Arc<(Mutex<Fill>, Condvar)>,
-    pos: u64,
+    stream: Arc<Stream>,
+    _owner: Arc<Owner>,
+    pos: Arc<AtomicU64>,
 }
 
-#[derive(Default)]
+struct Stream {
+    fill: Mutex<Fill>,
+    cv: Condvar,
+}
+
+/// Stops the download when the last reader is gone.
+struct Owner(Arc<Stream>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.lock().cancelled = true;
+        self.0.cv.notify_all();
+    }
+}
+
 struct Fill {
     data: Vec<u8>,
     len: Option<u64>,
     done: bool,
     error: Option<String>,
     cancelled: bool,
+    last_data: Instant,
 }
+
+impl Fill {
+    fn fail(&mut self, e: impl Into<String>) {
+        self.error = Some(e.into());
+        self.done = true;
+    }
+
+    fn check_stall(&mut self) {
+        if !self.done && self.last_data.elapsed() > STALL {
+            self.fail("the connection was lost");
+        }
+    }
+}
+
+impl Stream {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Fill> {
+        self.fill.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Streams with a reader, by URL.
+static STREAMS: Mutex<Vec<(String, Weak<Owner>)>> = Mutex::new(Vec::new());
 
 impl HttpSource {
     pub fn open(url: &str) -> NetResult<Self> {
-        let (mut reader, len) = Net::get_reader(url)?;
-        let shared = Arc::new((
-            Mutex::new(Fill {
-                data: Vec::with_capacity(len.unwrap_or(4 << 20) as usize),
+        if let Some(owner) = Self::shared(url) {
+            return Ok(Self::reader(owner));
+        }
+        let (reader, len) = Net::get_reader(url)?;
+        let stream = Arc::new(Stream {
+            fill: Mutex::new(Fill {
+                data: Vec::with_capacity(len.unwrap_or(4 << 20).min(MAX_RESERVE) as usize),
                 len,
-                ..Default::default()
+                done: false,
+                error: None,
+                cancelled: false,
+                last_data: Instant::now(),
             }),
-            Condvar::new(),
-        ));
-        let bg = Arc::clone(&shared);
+            cv: Condvar::new(),
+        });
+        let (bg, from) = (Arc::clone(&stream), url.to_string());
         std::thread::Builder::new()
             .name("tm-stream".into())
-            .spawn(move || {
-                let mut chunk = vec![0u8; 64 * 1024];
-                loop {
-                    if bg.0.lock().map(|f| f.cancelled).unwrap_or(true) {
-                        return;
-                    }
-                    if Net::is_offline() {
-                        let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
-                        f.error = Some("offline mode is on".into());
-                        f.done = true;
-                        bg.1.notify_all();
-                        return;
-                    }
-                    match reader.read(&mut chunk) {
-                        Ok(0) => {
-                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
-                            f.done = true;
-                            if f.len.is_none() {
-                                f.len = Some(f.data.len() as u64);
-                            }
-                            bg.1.notify_all();
-                            return;
-                        }
-                        Ok(n) => {
-                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
-                            f.data.extend_from_slice(&chunk[..n]);
-                            bg.1.notify_all();
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                        Err(e) => {
-                            let mut f = bg.0.lock().unwrap_or_else(|e| e.into_inner());
-                            f.error = Some(e.to_string());
-                            f.done = true;
-                            bg.1.notify_all();
-                            return;
-                        }
-                    }
-                }
-            })
+            .spawn(move || Self::download(&bg, &from, reader))
             .map_err(|e| NetError::Http(e.to_string()))?;
-        Ok(HttpSource { shared, pos: 0 })
+        let owner = Arc::new(Owner(stream));
+        STREAMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((url.to_string(), Arc::downgrade(&owner)));
+        Ok(Self::reader(owner))
+    }
+
+    fn reader(owner: Arc<Owner>) -> Self {
+        HttpSource {
+            stream: Arc::clone(&owner.0),
+            _owner: owner,
+            pos: Arc::default(),
+        }
+    }
+
+    fn shared(url: &str) -> Option<Arc<Owner>> {
+        let mut open = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+        open.retain(|(_, o)| o.strong_count() > 0);
+        let owner = open.iter().find(|(u, _)| u == url)?.1.upgrade()?;
+        let healthy = owner.0.lock().error.is_none();
+        healthy.then_some(owner)
+    }
+
+    /// Fills the buffer, picking up where it stopped when the connection drops.
+    fn download(stream: &Stream, url: &str, reader: Box<dyn Read + Send>) {
+        let mut reader = Some(reader);
+        let mut chunk = vec![0u8; 64 * 1024];
+        let mut tries = 0u32;
+        let mut why = String::new();
+        loop {
+            let have = {
+                let f = stream.lock();
+                if f.cancelled || f.done {
+                    return;
+                }
+                f.data.len() as u64
+            };
+            let Some(r) = reader.as_mut() else {
+                if tries >= 6 {
+                    stream.lock().fail(why);
+                    stream.cv.notify_all();
+                    return;
+                }
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(400 * tries as u64));
+                match Net::get_reader_from(url, have) {
+                    Ok((r, _)) => reader = Some(r),
+                    Err(e) => why = e.to_string(),
+                }
+                continue;
+            };
+            match r.read(&mut chunk) {
+                Ok(0) => {
+                    let mut f = stream.lock();
+                    if have > 0 && f.len.is_some_and(|l| have < l) {
+                        why = "the connection was lost".into();
+                        reader = None;
+                        continue;
+                    }
+                    f.done = true;
+                    f.len = Some(have);
+                    stream.cv.notify_all();
+                    return;
+                }
+                Ok(n) => {
+                    tries = 0;
+                    let mut f = stream.lock();
+                    f.data.extend_from_slice(&chunk[..n]);
+                    f.last_data = Instant::now();
+                    stream.cv.notify_all();
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    why = e.to_string();
+                    reader = None;
+                }
+            }
+        }
+    }
+
+    pub fn starving(&self) -> Starving {
+        let (stream, pos) = (Arc::clone(&self.stream), Arc::clone(&self.pos));
+        Box::new(move || {
+            let mut f = stream.lock();
+            f.check_stall();
+            !f.done && (f.data.len() as u64) < pos.load(Ordering::Relaxed) + HTTP_READY
+        })
     }
 }
 
@@ -208,6 +348,17 @@ struct Live {
     done: bool,
     error: Option<String>,
     cancelled: bool,
+    last_data: Option<Instant>,
+}
+
+impl Live {
+    fn check_stall(&mut self) {
+        let last = *self.last_data.get_or_insert_with(Instant::now);
+        if !self.done && last.elapsed() > STALL {
+            self.error = Some("the station stopped sending".into());
+            self.done = true;
+        }
+    }
 }
 
 const LIVE_CAP: usize = 256 * 1024;
@@ -248,11 +399,24 @@ impl LiveSource {
                                 .unwrap_or_else(|e| e.into_inner().0);
                     }
                     l.buf.extend(&chunk[..n]);
+                    l.last_data = Some(Instant::now());
                     bg.1.notify_all();
                 }
             })
             .map_err(|e| NetError::Http(e.to_string()))?;
         Ok(LiveSource { shared })
+    }
+
+    pub fn starving(&self) -> Starving {
+        let shared = Arc::clone(&self.shared);
+        Box::new(move || {
+            let mut l = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+            if l.buf.len() >= LIVE_READY {
+                return false;
+            }
+            l.check_stall();
+            !l.done
+        })
     }
 }
 
@@ -284,8 +448,9 @@ impl Read for LiveSource {
                     None => Ok(0),
                 };
             }
+            l.check_stall();
             l = cv
-                .wait_timeout(l, Duration::from_secs(30))
+                .wait_timeout(l, Duration::from_secs(1))
                 .map(|(g, _)| g)
                 .unwrap_or_else(|e| e.into_inner().0);
         }
@@ -308,35 +473,29 @@ impl MediaSource for LiveSource {
     }
 }
 
-impl Drop for HttpSource {
-    fn drop(&mut self) {
-        if let Ok(mut f) = self.shared.0.lock() {
-            f.cancelled = true;
-        }
-    }
-}
-
 impl Read for HttpSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let (lock, cv) = &*self.shared;
-        let mut f = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = self.stream.lock();
         loop {
-            let have = f.data.len() as u64;
-            if self.pos < have {
-                let start = self.pos as usize;
+            let pos = self.pos.load(Ordering::Relaxed);
+            if pos < f.data.len() as u64 {
+                let start = pos as usize;
                 let n = buf.len().min(f.data.len() - start);
                 buf[..n].copy_from_slice(&f.data[start..start + n]);
-                self.pos += n as u64;
+                self.pos.store(pos + n as u64, Ordering::Relaxed);
                 return Ok(n);
             }
             if f.done {
-                if let Some(e) = &f.error {
-                    return Err(io::Error::other(e.clone()));
-                }
-                return Ok(0);
+                return match &f.error {
+                    Some(e) => Err(io::Error::other(e.clone())),
+                    None => Ok(0),
+                };
             }
-            f = cv
-                .wait_timeout(f, Duration::from_secs(30))
+            f.check_stall();
+            f = self
+                .stream
+                .cv
+                .wait_timeout(f, Duration::from_secs(1))
                 .map(|(g, _)| g)
                 .unwrap_or_else(|e| e.into_inner().0);
         }
@@ -344,38 +503,29 @@ impl Read for HttpSource {
 }
 
 impl Seek for HttpSource {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let len = self.shared.0.lock().map(|f| f.len).unwrap_or(None);
-        let target = match pos {
-            SeekFrom::Start(p) => p as i64,
-            SeekFrom::Current(d) => self.pos as i64 + d,
-            SeekFrom::End(d) => match len {
-                Some(l) => l as i64 + d,
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.load(Ordering::Relaxed).checked_add_signed(d),
+            SeekFrom::End(d) => match self.byte_len() {
+                Some(l) => l.checked_add_signed(d),
                 None => return Err(io::Error::other("length unknown")),
             },
         };
-        if target < 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "seek before start",
-            ));
-        }
-        self.pos = target as u64;
-        Ok(self.pos)
+        let at =
+            at.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before start"))?;
+        self.pos.store(at, Ordering::Relaxed);
+        Ok(at)
     }
 }
 
 impl MediaSource for HttpSource {
     fn is_seekable(&self) -> bool {
-        self.shared
-            .0
-            .lock()
-            .map(|f| f.len.is_some())
-            .unwrap_or(false)
+        self.byte_len().is_some()
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.shared.0.lock().map(|f| f.len).unwrap_or(None)
+        self.stream.lock().len
     }
 }
 
@@ -395,6 +545,25 @@ mod tests {
             Err(NetError::Offline)
         ));
         Net::set_offline(false);
+    }
+
+    #[test]
+    fn a_dropped_stream_resumes_and_a_second_reader_shares_it() {
+        let body: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (url, hits) = crate::testutil::flaky_server(body.clone());
+        let mut a = HttpSource::open(&url).unwrap();
+        let mut got = Vec::new();
+        a.read_to_end(&mut got).unwrap();
+        assert!(got == body, "same bytes after the reconnect");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "one retry");
+        // Seeking reopens the source: that must not download it again.
+        let mut b = HttpSource::open(&url).unwrap();
+        b.seek(SeekFrom::Start(250_000)).unwrap();
+        let mut tail = Vec::new();
+        b.read_to_end(&mut tail).unwrap();
+        assert!(tail == body[250_000..]);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(!b.starving()());
     }
 
     #[test]

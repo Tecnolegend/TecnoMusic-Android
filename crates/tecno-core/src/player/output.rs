@@ -23,6 +23,8 @@ pub struct Shared {
     /// Number of rings adopted by the callback.
     pub ring_gen: AtomicU64,
     pub underruns: AtomicU64,
+    /// The device went away (headphones, Bluetooth): the stream must be rebuilt.
+    pub device_lost: AtomicBool,
     /// Waveform of the current stream, filled in as it plays (streams can't
     /// be analysed ahead): track id and bar heights.
     pub live_wave: parking_lot::Mutex<(String, Vec<u8>)>,
@@ -38,6 +40,7 @@ impl Shared {
             consumed: AtomicU64::new(0),
             ring_gen: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            device_lost: AtomicBool::new(false),
             live_wave: Default::default(),
             spectrum: Default::default(),
         })
@@ -112,6 +115,7 @@ pub struct Output {
     stream: Option<cpal::Stream>,
     stream_running: bool,
     null_stop: Option<Arc<AtomicBool>>,
+    shared: Arc<Shared>,
 }
 
 impl Output {
@@ -150,12 +154,19 @@ impl Output {
             ring: cons,
             swap: swap_rx,
             trash: trash_tx,
-            shared,
+            shared: Arc::clone(&shared),
             channels,
             gain: 0.0,
             step: 1.0 / (rate as f32 * 0.008),
         };
-        let err = |e: cpal::Error| tracing::warn!("audio stream: {e}");
+        let lost = Arc::clone(&shared);
+        let err = move |e: cpal::Error| {
+            use cpal::ErrorKind::{DeviceNotAvailable, StreamInvalidated};
+            tracing::warn!("audio stream: {e}");
+            if matches!(e.kind(), DeviceNotAvailable | StreamInvalidated) {
+                lost.device_lost.store(true, Ordering::Release);
+            }
+        };
         let stream = match format {
             SampleFormat::F32 => device.build_output_stream(
                 config,
@@ -199,9 +210,15 @@ impl Output {
                 stream: Some(stream),
                 stream_running: true,
                 null_stop: None,
+                shared,
             },
             prod,
         ))
+    }
+
+    /// True when there is no real device behind this output.
+    pub fn is_silent(&self) -> bool {
+        self.stream.is_none()
     }
 
     fn open_null(shared: Arc<Shared>) -> (Output, Producer<f32>) {
@@ -214,7 +231,7 @@ impl Output {
             ring: cons,
             swap: swap_rx,
             trash: trash_tx,
-            shared,
+            shared: Arc::clone(&shared),
             channels,
             gain: 0.0,
             step: 1.0 / (rate as f32 * 0.008),
@@ -240,6 +257,7 @@ impl Output {
                 stream: None,
                 stream_running: true,
                 null_stop: Some(stop),
+                shared,
             },
             prod,
         )
@@ -267,7 +285,10 @@ impl Output {
                 let _ = s.pause();
                 self.stream_running = false;
             } else if !suspend && !self.stream_running {
-                let _ = s.play();
+                if s.play().is_err() {
+                    // The device changed while the stream was asleep.
+                    self.shared.device_lost.store(true, Ordering::Release);
+                }
                 self.stream_running = true;
             }
         }

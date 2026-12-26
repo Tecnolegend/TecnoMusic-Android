@@ -52,6 +52,8 @@ pub struct TrackSource {
     flushed: bool,
     /// Endless radio stream: no duration, cannot seek.
     live: bool,
+    /// For streams: is there too little data to decode without waiting?
+    starving: Option<crate::net::Starving>,
     pub duration_ms: u64,
 }
 
@@ -66,10 +68,15 @@ impl TrackSource {
         speed_permille: u32,
     ) -> anyhow::Result<Self> {
         let live = track.is_live();
+        let mut starving = None;
         let source: Box<dyn MediaSource> = if live {
-            Box::new(crate::net::LiveSource::open(&track.location)?)
+            let s = crate::net::LiveSource::open(&track.location)?;
+            starving = Some(s.starving());
+            Box::new(s)
         } else if track.is_remote() {
-            Box::new(HttpSource::open(&track.location)?)
+            let s = HttpSource::open(&track.location)?;
+            starving = Some(s.starving());
+            Box::new(s)
         } else {
             Box::new(File::open(&track.location)?)
         };
@@ -146,12 +153,18 @@ impl TrackSource {
             eof: false,
             flushed: false,
             live,
+            starving,
             duration_ms: if live {
                 0
             } else {
                 duration_ms.max(track.duration_ms as u64)
             },
         })
+    }
+
+    /// Would decoding now wait for the network?
+    pub fn starving(&self) -> bool {
+        self.ready_pos >= self.ready.len() && self.starving.as_ref().is_some_and(|f| f())
     }
 
     /// Appends up to `frames` output frames to `out`. Returns frames written;
