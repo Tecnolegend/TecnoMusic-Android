@@ -8,8 +8,8 @@
   song, artist, cover and time. Uses Discord's official Social SDK and the Discord app on the phone,
   with no Discord sign-in.
 - The setting only appears in builds that include the SDK and an application ID.
-- Tested with a stand-in SDK that has the documented functions. **Still to do:** build with Discord's real
-  SDK and try it on a phone.
+- Built with Discord's Social SDK 1.11. Its sign-in screen, voice service, microphone and Bluetooth
+  permissions and 32-bit libraries are left out. **Still to do:** try it on a phone.
 
 ### v0.6.1: first public release
 

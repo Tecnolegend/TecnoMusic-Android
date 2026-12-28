@@ -75,6 +75,7 @@ object TecnoBridge {
     fun attach(activity: MainActivity) {
         app = activity.applicationContext
         this.activity = WeakReference(activity)
+        DiscordPresence.reattach(activity)
         // The whole phone: internal storage plus any SD card or USB drive. The
         // scanner skips app data, camera and screenshot folders and hides
         // duplicate copies and sound effects.

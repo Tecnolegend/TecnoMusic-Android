@@ -76,6 +76,8 @@ android {
     packaging {
         // Stored uncompressed and 16 KB page-aligned: loaded straight from the APK.
         jniLibs.useLegacyPackaging = false
+        // Discord's SDK also brings 32-bit libraries, which TecnoMusic is not built for.
+        jniLibs.excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**")
     }
     kotlinOptions {
         jvmTarget = "17"

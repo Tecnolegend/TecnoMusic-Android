@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
+import java.lang.ref.WeakReference
 
 /**
  * Shows the playing song on the listener's Discord profile through Discord's
@@ -22,7 +23,13 @@ object DiscordPresence {
 
     private enum class State { New, Ready, Failed }
 
-    private var state = State.New
+    @Volatile private var state = State.New
+
+    /** The activity the SDK is bound through; its link to Discord ends with it. */
+    private var host = WeakReference<Activity>(null)
+
+    /** Shows the current song again after a new activity takes over. */
+    private var again: ((Activity) -> Unit)? = null
     private var ticksLeft = 0
 
     // Every SDK call is made on this one thread.
@@ -40,6 +47,11 @@ object DiscordPresence {
     @JvmStatic private external fun nativeClear()
     @JvmStatic private external fun nativeTick()
 
+    /** The app was reopened with a new activity: connect through that one. */
+    fun reattach(activity: Activity) {
+        if (state == State.Ready) worker.post { again?.invoke(activity) }
+    }
+
     fun show(activity: Activity?, title: String, artist: String, album: String, image: String, start: Long, end: Long) {
         val appId = BuildConfig.DISCORD_APP_ID
         if (appId == 0L) return
@@ -47,9 +59,11 @@ object DiscordPresence {
             if (title.isEmpty() && state != State.Ready) return@post
             if (!ready(activity, appId)) return@post
             if (title.isEmpty()) {
+                again = null
                 nativeClear()
                 ticksLeft = TICKS_AFTER_CLEAR
             } else {
+                again = { a -> show(a, title, artist, album, image, start, end) }
                 nativeShow(
                     title.toByteArray(), artist.toByteArray(), album.toByteArray(), image.toByteArray(),
                     start, end,
@@ -70,12 +84,14 @@ object DiscordPresence {
     }
 
     private fun ready(activity: Activity?, appId: Long): Boolean {
-        if (state == State.New && activity != null) {
+        val moved = activity != null && activity !== host.get()
+        if (activity != null && (state == State.New || (state == State.Ready && moved))) {
             state = try {
-                System.loadLibrary("tecnodiscord")
                 Class.forName("com.discord.socialsdk.DiscordSocialSdkInit")
                     .getMethod("setEngineActivity", Activity::class.java)
                     .invoke(null, activity)
+                System.loadLibrary("tecnodiscord")
+                host = WeakReference(activity)
                 nativeStart(appId)
                 State.Ready
             } catch (e: ReflectiveOperationException) {
