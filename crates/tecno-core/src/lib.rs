@@ -11,6 +11,7 @@ pub mod meta;
 pub mod model;
 pub mod net;
 pub mod player;
+pub mod presence;
 pub mod providers;
 pub mod queue;
 pub mod scanner;

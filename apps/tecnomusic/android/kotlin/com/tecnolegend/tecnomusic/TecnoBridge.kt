@@ -167,6 +167,11 @@ object TecnoBridge {
         }
     }
 
+    /** Rust → Kotlin: what the Discord profile should show; an empty title clears it. */
+    @JvmStatic
+    fun onDiscord(title: String, artist: String, album: String, image: String, start: Long, end: Long) =
+        DiscordPresence.show(activity.get(), title, artist, album, image, start, end)
+
     /** Rust → Kotlin: permission prompts, overlay switch, haptics, back-to-home. */
     @JvmStatic
     fun request(kind: String) {

@@ -11,6 +11,7 @@ use std::time::Duration;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::jboolean;
 use jni::{JNIEnv, JavaVM};
+use tecno_core::presence::Presence;
 use tecno_core::{Command, Core, Paths, PlayState};
 
 struct Bridge {
@@ -161,9 +162,13 @@ pub fn start_bridge(core: Arc<Core>) {
         .spawn(move || {
             let mut last: Option<(String, bool, u64, u64, bool, bool)> = None;
             let mut last_push = std::time::Instant::now();
+            let mut discord = DiscordState::default();
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 let st = core.player.status();
+                if DISCORD {
+                    discord.update(&st, core.settings().discord);
+                }
                 let Some(t) = st.track.clone() else { continue };
                 let playing = matches!(st.state, PlayState::Playing | PlayState::Loading);
                 let overlay = core.settings().island_overlay && OVERLAY_PERMISSION.load(Ordering::SeqCst);
@@ -211,6 +216,80 @@ pub fn start_bridge(core: Arc<Core>) {
             }
         })
         .expect("spawn android bridge");
+}
+
+/// Set by `cargo xtask android` when the build includes Discord's SDK.
+const DISCORD: bool = option_env!("TECNO_DISCORD").is_some();
+
+/// Discord accepts about five updates in 20 seconds; skipping quickly through
+/// songs shows only the one the listener stops at.
+const DISCORD_GAP: Duration = Duration::from_secs(4);
+
+#[derive(Default)]
+struct DiscordState {
+    shown: Option<Presence>,
+    at: Option<std::time::Instant>,
+}
+
+impl DiscordState {
+    fn update(&mut self, st: &tecno_core::Status, on: bool) {
+        // Between two songs: leave the last one up instead of flickering.
+        if on && st.state == PlayState::Loading {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let next = if on { Presence::of(st, now) } else { None };
+        let same = match (&self.shown, &next) {
+            (Some(a), Some(b)) => a.looks_like(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same || (next.is_some() && self.at.is_some_and(|t| t.elapsed() < DISCORD_GAP)) {
+            return;
+        }
+        push_discord(next.as_ref());
+        self.shown = next;
+        self.at = Some(std::time::Instant::now());
+    }
+}
+
+/// `TecnoBridge.onDiscord(title, artist, album, image, start, end)`; an empty
+/// title clears the profile.
+fn push_discord(p: Option<&Presence>) {
+    let Some(b) = BRIDGE.get() else { return };
+    let Ok(mut env) = b.vm.attach_current_thread_permanently() else {
+        return;
+    };
+    let text = |f: fn(&Presence) -> &str| p.map_or("", f);
+    let strings = [
+        jstr(&mut env, text(|p| &p.title)),
+        jstr(&mut env, text(|p| &p.artist)),
+        jstr(&mut env, text(|p| &p.album)),
+        jstr(&mut env, text(|p| &p.image)),
+    ];
+    let class: &JClass = b.class.as_obj().into();
+    let res = env.call_static_method(
+        class,
+        "onDiscord",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V",
+        &[
+            JValue::Object(&strings[0]),
+            JValue::Object(&strings[1]),
+            JValue::Object(&strings[2]),
+            JValue::Object(&strings[3]),
+            JValue::Long(p.map_or(0, |p| p.start)),
+            JValue::Long(p.map_or(0, |p| p.end)),
+        ],
+    );
+    if let Err(e) = res {
+        let _ = env.exception_clear();
+        tracing::warn!("TecnoBridge.onDiscord: {e}");
+    }
+    for s in strings {
+        let _ = env.delete_local_ref(s);
+    }
 }
 
 /// `TecnoBridge.request(kind)`: permissions, overlay toggles, haptics.
@@ -261,6 +340,9 @@ impl tecno_ui::Platform for AndroidPlatform {
     }
     fn set_shake(&self, on: bool) {
         request(if on { "shake_on" } else { "shake_off" });
+    }
+    fn has_discord(&self) -> bool {
+        DISCORD
     }
     fn exit_to_background(&self) {
         request("background");

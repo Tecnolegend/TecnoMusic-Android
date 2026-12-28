@@ -85,6 +85,12 @@ the catalogues for popular songs in your styles and ranks the answers itself.
 The app only uses these services' public interfaces. Songs that need payment or a special account are
 left out. A song without a *Download* button is one whose artist hasn't allowed it.
 
+## Show on Discord
+
+When you turn it on, the engine describes the playing song (title, artist, album, times) and a small
+bridge gives that to Discord's Social SDK, which passes it to the Discord app on the same phone. There is no
+Discord sign-in. Skipping quickly sends only the song you stop at, and pausing clears it.
+
 ## The interface
 
 The interface is written in Rust with Dioxus and drawn by Android's WebView, from files inside the APK.

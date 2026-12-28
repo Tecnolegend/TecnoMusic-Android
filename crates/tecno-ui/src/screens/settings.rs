@@ -124,6 +124,12 @@ pub fn Settings() -> Element {
                     div { b { "Visualizer" } small { "Bars that move with the music in the player" } }
                     Switch { on: s.visualizer, label: "Visualizer", onchange: move |on| app.update_settings(|x| x.visualizer = on) }
                 }
+                if platform().has_discord() {
+                    div { class: "set",
+                        div { b { "Show on Discord" } small { "Your profile shows the song you're playing. Needs the Discord app on this phone" } }
+                        Switch { on: s.discord, label: "Show on Discord", onchange: move |on| app.update_settings(|x| x.discord = on) }
+                    }
+                }
                 if android {
                     div { class: "set",
                         div { b { "Shake to skip" } small { "Shake the phone twice for the next song" } }

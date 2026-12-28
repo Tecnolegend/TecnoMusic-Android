@@ -1,6 +1,15 @@
 # TecnoMusic: progress
 
-## Status: Android v0.6.1
+## Status: Android v0.7.0 (in progress)
+
+### v0.7.0: Show on Discord (not released yet)
+
+- New setting **Show on Discord**, off by default: the profile shows "Listening to TecnoMusic" with the
+  song, artist, cover and time. Uses Discord's official Social SDK and the Discord app on the phone,
+  with no Discord sign-in.
+- The setting only appears in builds that include the SDK and an application ID.
+- Tested with a stand-in SDK that has the documented functions. **Still to do:** build with Discord's real
+  SDK and try it on a phone.
 
 ### v0.6.1: first public release
 

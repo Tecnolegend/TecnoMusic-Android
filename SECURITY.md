@@ -49,6 +49,9 @@ a different key, so once you have the real app, a fake one can't replace it.
 
 ## Known limits
 
+- *Show on Discord* uses Discord's Social SDK, which is closed source and does its own networking, outside
+  the module above. It is loaded only after you turn the setting on. Its microphone and Bluetooth
+  permissions are removed from the app.
 - The Jamendo client ID is built into the app. It is masked, but anyone determined can extract it. It
   identifies the app, not you, and gives no access to any account.
 - The app has not had an independent security audit.

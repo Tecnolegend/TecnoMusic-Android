@@ -25,6 +25,10 @@ pub trait Platform: Send + Sync {
     fn haptic(&self) {}
     /// Shake-to-skip on or off (Android accelerometer).
     fn set_shake(&self, _on: bool) {}
+    /// Whether this build can show the playing song on Discord.
+    fn has_discord(&self) -> bool {
+        false
+    }
     /// "android" or "windows".
     fn name(&self) -> &'static str {
         "desktop"

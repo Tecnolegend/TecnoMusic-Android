@@ -54,6 +54,12 @@ offered only where the provider marks a track downloadable.
 | [anyhow](https://github.com/dtolnay/anyhow) | 1.0 | MIT OR Apache-2.0 | Errors (`xtask`) |
 | [dioxus-cli](https://github.com/DioxusLabs/dioxus) | 0.7.10 | MIT OR Apache-2.0 | Android/web bundling; its generated Gradle project uses AndroidX (Apache-2.0) |
 
+## Optional: Discord Social SDK
+
+Builds with *Show on Discord* include Discord's Social SDK as an unmodified binary, under the
+[Discord Social SDK Terms](https://support-dev.discord.com/hc/en-us/articles/30225844245271-Discord-Social-SDK-Terms).
+It is closed source, is not covered by this project's MIT licence, and is not in this repository.
+
 ## Reused code
 
 No third-party source code has been copied into this repository. Everything above is used as a

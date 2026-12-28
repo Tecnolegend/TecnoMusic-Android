@@ -5,7 +5,7 @@ Nothing about you or your listening is sent to Tecnolegend. This page lists what
 every outside service it talks to, so you can check it against the
 [source code](https://github.com/Tecnolegend/TecnoMusic-Android).
 
-Last updated: 26 December 2026, for version 0.6.1.
+Last updated: 28 December 2026, for version 0.7.0.
 
 ## What stays on your phone
 
@@ -37,6 +37,12 @@ TecnoMusic (`TecnoMusic/<version>`). The app adds no name, device ID or advertis
 | The radio station itself | You play it | A normal stream connection. Some stations only offer unencrypted HTTP |
 | [MusicBrainz](https://musicbrainz.org) and [Cover Art Archive](https://coverartarchive.org) | A song on your phone has no cover, artist or title | Its title and artist, or its file name if it has no tags |
 | [LRCLIB](https://lrclib.net) | You open lyrics and the song has none of its own | Title, artist and length |
+| [Discord](https://discord.com) | Only if you turn on **Show on Discord** and a song is playing | Its title, artist, album, cover link and timing, passed to the Discord app on your phone |
+
+**Show on Discord is off by default.** It makes what you play visible to anyone who can see your Discord
+profile, and disappears when you pause. TecnoMusic never sees your Discord account or password. Covers
+from your own files are not sent; the TecnoMusic logo is shown instead. It uses Discord's own software,
+which is not loaded until you turn it on, and is missing from builds made without it.
 
 These services have their own privacy policies.
 
@@ -44,6 +50,7 @@ These services have their own privacy policies.
 
 - **Settings → Library → Find covers and lyrics** stops the MusicBrainz, Cover Art Archive and LRCLIB
   lookups.
+- **Settings → Display → Show on Discord** clears your Discord profile when you turn it off.
 - With no internet connection the app makes no requests at all, and your own songs and downloads keep
   working. Android's app settings on some phones can also block mobile data for a single app.
 

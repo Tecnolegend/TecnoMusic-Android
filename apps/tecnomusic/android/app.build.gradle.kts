@@ -19,6 +19,10 @@ val tecnoVersionCode = (System.getenv("TECNO_VERSION_CODE") ?: "1").toInt()
 val abiCodes = mapOf("arm64-v8a" to 2, "x86_64" to 4)
 val abis = (System.getenv("TECNO_ABIS") ?: "arm64-v8a,x86_64").split(",").filter { it in abiCodes }
 
+// Discord's Social SDK, when the build has it (see `cargo xtask android`).
+val discordSdk = System.getenv("TECNO_DISCORD_SDK")?.takeIf { it.isNotEmpty() }?.let { file(it) }?.takeIf { it.isFile }
+val discordAppId = if (discordSdk != null) System.getenv("TECNO_DISCORD_APP_ID") ?: "0" else "0"
+
 android {
     namespace = "com.tecnolegend.tecnomusic"
     compileSdk = 36
@@ -28,6 +32,7 @@ android {
         targetSdk = 36
         versionCode = tecnoVersionCode
         versionName = tecnoVersionName
+        buildConfigField("long", "DISCORD_APP_ID", "${discordAppId}L")
     }
     signingConfigs {
         if (signing != null) {
@@ -111,6 +116,7 @@ androidComponents {
 }
 
 dependencies {
+    discordSdk?.let { implementation(files(it)) }
     implementation("androidx.webkit:webkit:1.13.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

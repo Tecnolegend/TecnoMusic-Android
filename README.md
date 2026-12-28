@@ -98,6 +98,11 @@ client ID from [devportal.jamendo.com](https://devportal.jamendo.com) and put
 `TECNO_JAMENDO_CLIENT_ID=…` in a file named `.env`. To sign, point `TECNO_SIGNING_PROPERTIES` at a file with
 `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Keep both out of git; `.env` is already ignored.
 
+**Show on Discord** is left out unless you add it. Create an application in Discord's
+[developer portal](https://discord.com/developers/applications), upload an art asset named `logo`, set
+`TECNO_DISCORD_APP_ID=…` in `.env`, and put `discord_partner_sdk.aar` (Social SDK 1.10 or newer) in
+`vendor/`. Discord's licence doesn't allow the SDK to be shared in this repository.
+
 | Folder | What is in it |
 |---|---|
 | `crates/tecno-core` | The engine: playback, library, streaming, recommendations |

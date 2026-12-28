@@ -8,6 +8,10 @@
 //! 3. Runs Gradle, checks 16 KB alignment and signatures, and copies per-ABI
 //!    plus universal APKs to `dist/`.
 //!
+//! "Show on Discord" is included when `TECNO_DISCORD_APP_ID` is set and Discord's
+//! Social SDK (1.10 or newer) is at `vendor/discord_partner_sdk.aar`, or where
+//! `TECNO_DISCORD_SDK` points. Otherwise the app is built without it.
+//!
 //! Release signing: set `TECNO_SIGNING_PROPERTIES` to a properties file outside
 //! the repository (storeFile, storePassword, keyAlias, keyPassword). Without it
 //! the release APKs are left unsigned and the task says so.
@@ -43,7 +47,11 @@ pub fn run(args: &[String]) -> Result<()> {
         );
     let profile = if release { "release" } else { "debug" };
     let version = workspace_version(&root)?;
-    let env = build_env(&root)?;
+    let mut env = build_env(&root)?;
+    let discord = discord_sdk(&root, &env)?;
+    if discord.is_some() {
+        env.push(("TECNO_DISCORD".into(), "1".into()));
+    }
 
     // 1. Native libraries, one dx build per ABI, staged outside dx's project
     //    (dx regenerates the project on every run).
@@ -78,6 +86,12 @@ pub fn run(args: &[String]) -> Result<()> {
         let libs = project.join("app/src/main/jniLibs").join(abi);
         ensure_dir(&libs)?;
         copy_dir(&libs, &stage.join(abi))?;
+    }
+
+    if let Some(d) = &discord {
+        for abi in &abis {
+            build_discord(&root, &env, d, abi, &stage.join(abi))?;
+        }
     }
 
     // 2. TecnoMusic's shell over dx's generated project.
@@ -125,6 +139,17 @@ pub fn run(args: &[String]) -> Result<()> {
                 .filter(|(k, _)| k.starts_with("ANDROID") || k == "TECNO_SIGNING_PROPERTIES")
                 .map(|(k, v)| (k.as_str(), v.as_str())),
         );
+    // An empty path tells Gradle to leave the SDK out, whatever the shell has set.
+    gradle.env(
+        "TECNO_DISCORD_SDK",
+        discord
+            .as_ref()
+            .map(|d| d.aar.as_path())
+            .unwrap_or(Path::new("")),
+    );
+    if let Some(d) = &discord {
+        gradle.env("TECNO_DISCORD_APP_ID", &d.app_id);
+    }
     run_ok(&mut gradle, "gradle")?;
 
     // 4. Checks and dist/.
@@ -135,6 +160,10 @@ pub fn run(args: &[String]) -> Result<()> {
     let signed = env.iter().any(|(k, _)| k == "TECNO_SIGNING_PROPERTIES") || !release;
     for abi in &abis {
         check_elf_alignment(&jni.join(abi).join("libmain.so"))?;
+        if let Some(d) = &discord {
+            check_elf_alignment(&jni.join(abi).join("libtecnodiscord.so"))?;
+            check_elf_alignment(&d.library(abi)?)?;
+        }
     }
     let mut variants: Vec<String> = abis.clone();
     variants.push("universal".into());
@@ -183,6 +212,110 @@ pub fn run(args: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+struct Discord {
+    aar: PathBuf,
+    /// The unpacked AAR.
+    dir: PathBuf,
+    app_id: String,
+}
+
+impl Discord {
+    fn library(&self, abi: &str) -> Result<PathBuf> {
+        let lib = self
+            .dir
+            .join("jni")
+            .join(abi)
+            .join("libdiscord_partner_sdk.so");
+        if !lib.is_file() {
+            bail!("Discord's SDK has no library for {abi}");
+        }
+        Ok(lib)
+    }
+}
+
+/// Discord's SDK, unpacked, when both the SDK and an application ID are there.
+fn discord_sdk(root: &Path, env: &[(String, String)]) -> Result<Option<Discord>> {
+    let set = |k: &str| lookup(env, k).filter(|v| !v.is_empty());
+    let aar = set("TECNO_DISCORD_SDK").map_or_else(
+        || root.join("vendor/discord_partner_sdk.aar"),
+        PathBuf::from,
+    );
+    let Some(app_id) = set("TECNO_DISCORD_APP_ID") else {
+        return Ok(None);
+    };
+    if app_id.parse::<i64>().is_err() {
+        bail!("TECNO_DISCORD_APP_ID must be the number from Discord's developer portal");
+    }
+    if !aar.is_file() {
+        println!(
+            "==> no Discord SDK at {}: building without it",
+            aar.display()
+        );
+        return Ok(None);
+    }
+    let aar = aar.canonicalize()?;
+    let dir = root.join("target/tecno-android/discord");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    run_ok(
+        Command::new("unzip")
+            .arg("-q")
+            .arg(&aar)
+            .arg("-d")
+            .arg(&dir),
+        "unpacking Discord's SDK",
+    )?;
+    Ok(Some(Discord { aar, dir, app_id }))
+}
+
+/// Compiles `cpp/discord.cpp`, the bridge to Discord's SDK, for one ABI.
+fn build_discord(
+    root: &Path,
+    env: &[(String, String)],
+    sdk: &Discord,
+    abi: &str,
+    out: &Path,
+) -> Result<()> {
+    println!("==> Discord bridge {abi}");
+    let ndk = lookup(env, "ANDROID_NDK_HOME").context("ANDROID_NDK_HOME not set")?;
+    let header = find_file(&sdk.dir.join("prefab"), "discordpp.h")
+        .context("discordpp.h not found in Discord's SDK")?;
+    let lib = sdk.library(abi)?;
+    let prebuilt = latest_dir(&Path::new(&ndk).join("toolchains/llvm/prebuilt"))
+        .context("no compiler in the NDK")?;
+    run_ok(
+        Command::new(prebuilt.join("bin/clang++"))
+            .arg(format!("--target={}30", triple(abi)?))
+            .args(["-std=c++20", "-O2", "-fPIC", "-shared", "-static-libstdc++"])
+            .args(["-Wl,-z,max-page-size=16384", "-Wl,--no-undefined", "-Wl,-s"])
+            .arg("-I")
+            .arg(header.parent().context("header folder")?)
+            .arg(root.join("apps/tecnomusic/android/cpp/discord.cpp"))
+            .arg("-o")
+            .arg(out.join("libtecnodiscord.so"))
+            .arg("-L")
+            .arg(lib.parent().context("library folder")?)
+            .args(["-ldiscord_partner_sdk", "-llog"]),
+        "compiling the Discord bridge",
+    )
+}
+
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Build environment: the process env, plus `.env` (provider keys), plus

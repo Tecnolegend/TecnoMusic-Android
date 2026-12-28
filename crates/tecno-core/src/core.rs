@@ -59,6 +59,8 @@ pub struct Settings {
     pub visualizer: bool,
     /// Look up missing covers, names and lyrics in open music databases.
     pub lookups: bool,
+    /// Show the playing song on the listener's Discord profile (Android). Off by default.
+    pub discord: bool,
     /// Shake the phone twice to skip (Android).
     pub shake_skip: bool,
     /// Play every song at about the same loudness.
@@ -85,6 +87,7 @@ impl Default for Settings {
             show_clips: false,
             visualizer: true,
             lookups: true,
+            discord: false,
             shake_skip: false,
             level: false,
             trim: false,
