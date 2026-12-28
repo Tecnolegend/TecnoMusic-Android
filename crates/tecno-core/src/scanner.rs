@@ -368,8 +368,23 @@ pub fn clean_title(raw: &str) -> String {
         };
         t.truncate(t.len() - j.len() - 1);
     }
-    t.trim_matches(|c: char| c == '-' || c == '|' || c.is_whitespace())
-        .to_string()
+    strip_stamp(t.trim_matches(|c: char| c == '-' || c == '|' || c.is_whitespace())).to_string()
+}
+
+/// Removes the time some downloaders add to a name: a last word of 13 digits
+/// (milliseconds since 1970), as in "Song Name 1798037666914".
+pub fn strip_stamp(title: &str) -> &str {
+    match title.rsplit_once(' ') {
+        Some((name, n))
+            if n.len() == 13
+                && n.starts_with('1')
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && !name.trim().is_empty() =>
+        {
+            name.trim_end_matches([' ', '-', '|'])
+        }
+        _ => title,
+    }
 }
 
 /// Removes downloader site names such as "y2mate.com - " or "(SpotiDownloader.com)".
@@ -516,6 +531,12 @@ mod tests {
             clean_title("NO BATIDÃO (Slowed + Reverb) (Lyrics)"),
             "NO BATIDÃO (Slowed + Reverb)"
         );
+        assert_eq!(
+            clean_title("Raatan_Lambiyan_1798037666914"),
+            "Raatan Lambiyan"
+        );
+        assert_eq!(clean_title("Summer of 1999"), "Summer of 1999");
+        assert_eq!(clean_title("1798037666914"), "1798037666914");
     }
 
     #[test]

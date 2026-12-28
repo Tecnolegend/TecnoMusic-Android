@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::analysis::Analysis;
 use crate::model::{Group, Playlist, Provider, Source, Track};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub struct Library {
     conn: Mutex<Connection>,
@@ -170,6 +170,20 @@ impl Library {
         if version < 2 {
             // v2 reads tags, durations and clips better: re-read every local file once.
             conn.execute("UPDATE tracks SET mtime=0 WHERE source='local'", [])?;
+        }
+        if version < 3 {
+            // v3 removes download times from names, without re-reading files, so
+            // names edited in the app stay as they are.
+            let titles: Vec<(String, String)> = conn
+                .prepare("SELECT id, title FROM tracks WHERE source='local'")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (id, title) in titles {
+                let name = crate::scanner::strip_stamp(&title);
+                if name != title {
+                    conn.execute("UPDATE tracks SET title=?1 WHERE id=?2", [name, &id])?;
+                }
+            }
         }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, at INTEGER NOT NULL, ok INTEGER NOT NULL);
@@ -1295,5 +1309,36 @@ mod tests {
         assert!(!lib.toggle_moment("a", 40_900));
         assert_eq!(lib.moments("a"), [10_000]);
         assert!(lib.moments("b").is_empty());
+    }
+
+    #[test]
+    fn an_older_library_loses_download_times_in_names() {
+        let dir = std::env::temp_dir().join(format!("tm-v3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("library.db");
+        {
+            let lib = Library::open(&file).unwrap();
+            for (id, title) in [
+                ("local:a", "Raatan Lambiyan 1798037666914"),
+                ("local:b", "1999"),
+            ] {
+                lib.upsert(&Track::new(id, title, format!("/m/{id}.mp3")), 5, 5)
+                    .unwrap();
+            }
+            lib.conn
+                .lock()
+                .pragma_update(None, "user_version", 2)
+                .unwrap();
+        }
+        let lib = Library::open(&file).unwrap();
+        assert_eq!(lib.get("local:a").unwrap().title, "Raatan Lambiyan");
+        assert_eq!(lib.get("local:b").unwrap().title, "1999");
+        assert_eq!(
+            lib.file_stamp("/m/local:a.mp3"),
+            Some((5, 5)),
+            "files are not re-read"
+        );
+        drop(lib);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

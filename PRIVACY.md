@@ -5,7 +5,7 @@ Nothing about you or your listening is sent to Tecnolegend. This page lists what
 every outside service it talks to, so you can check it against the
 [source code](https://github.com/Tecnolegend/TecnoMusic-Android).
 
-Last updated: 28 December 2026, for version 0.7.0.
+Last updated: 28 December 2026, for version 0.7.1.
 
 ## What stays on your phone
 

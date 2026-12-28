@@ -1,6 +1,14 @@
 # TecnoMusic: progress
 
-## Status: Android v0.7.0 (in progress)
+## Status: Android v0.7.1 (not released yet)
+
+### v0.7.1
+
+- Show on Discord works on a phone. Fixed its name ("Listening to Game") and missing icon: the name is
+  sent with each song, and the icon is a public link instead of a developer-portal asset.
+- Download times such as "1798037666914" are removed from the end of song names, also for songs already
+  in the library.
+- A long title repeated in the artist or album is shown once on Discord.
 
 ### v0.7.0: Show on Discord (not released yet)
 
@@ -9,7 +17,7 @@
   with no Discord sign-in.
 - The setting only appears in builds that include the SDK and an application ID.
 - Built with Discord's Social SDK 1.11. Its sign-in screen, voice service, microphone and Bluetooth
-  permissions and 32-bit libraries are left out. **Still to do:** try it on a phone.
+  permissions and 32-bit libraries are left out.
 
 ### v0.6.1: first public release
 

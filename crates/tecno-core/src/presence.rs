@@ -4,6 +4,7 @@
 //! Nothing here runs unless the listener turned the setting on.
 
 use crate::player::{PlayState, Status};
+use crate::scanner::strip_stamp;
 
 /// Discord's limits for text fields and image links, in characters.
 const TEXT_MAX: usize = 128;
@@ -36,10 +37,14 @@ impl Presence {
         let real = |ms: u64| i64::try_from(ms).unwrap_or(0) * 1000 / speed;
         let live = t.is_live() || st.duration_ms == 0;
         let left = st.duration_ms.saturating_sub(st.position_ms);
+        let title = strip_stamp(&t.title);
+        let artist = Some(strip_stamp(&t.artist)).filter(|a| !copies(a, title));
+        let album = Some(strip_stamp(&t.album))
+            .filter(|a| !copies(a, title) && !same(a, title) && !same(a, &t.artist));
         Some(Presence {
-            title: text(&t.title),
-            artist: known(&t.artist),
-            album: known(&t.album),
+            title: text(title),
+            artist: known(artist.unwrap_or_default()),
+            album: known(album.unwrap_or_default()),
             image: t
                 .artwork
                 .clone()
@@ -60,6 +65,24 @@ impl Presence {
             && near(self.start, other.start)
             && near(self.end, other.end)
     }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Whether a badly tagged file repeats its long title in another field. Short
+/// ones may be real: "Black Sabbath" by Black Sabbath.
+fn copies(a: &str, title: &str) -> bool {
+    const LONG: usize = 30;
+    let start = |s: &str| {
+        s.trim()
+            .to_lowercase()
+            .chars()
+            .take(LONG)
+            .collect::<String>()
+    };
+    start(a).chars().count() == LONG && start(a) == start(title)
 }
 
 fn known(s: &str) -> String {
@@ -143,6 +166,26 @@ mod tests {
         let p = Presence::of(&long, NOW).unwrap();
         assert_eq!(p.title.chars().count(), 128);
         assert_eq!(p.artist, "“X”");
+    }
+
+    #[test]
+    fn a_messy_download_shows_its_name_once() {
+        let name = "Sammi Meri Waar Raatan Lambiyan Kaaliye Ni (Acoustic)";
+        let st = playing(|_, t| {
+            t.title = format!("{name} 1798037666914");
+            t.artist = name.into();
+            t.album = name.into();
+        });
+        let p = Presence::of(&st, NOW).unwrap();
+        assert_eq!(
+            (p.title.as_str(), p.artist.as_str(), p.album.as_str()),
+            (name, "", "")
+        );
+        let st = playing(|_, t| {
+            t.title = "Black Sabbath".into();
+            t.artist = "Black Sabbath".into();
+        });
+        assert_eq!(Presence::of(&st, NOW).unwrap().artist, "Black Sabbath");
     }
 
     #[test]
